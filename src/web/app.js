@@ -216,7 +216,9 @@ function onScore(model, edited) {
   if (document.activeElement!==$("abc-source") || edited) $("abc-source").value=model.source;
   $("roll-hint").hidden=model.notes.length>0;
   $("play-score").disabled=!model.limit;
-  $("score-retake").disabled=!modelReady||edited||!model.bars;
+  // An ABC retake regenerates from the session's own score state: only a song generated with
+  // a score has one. Uploaded songs and songs generated without a score cannot retake.
+  $("score-retake").disabled=!modelReady||edited||!model.bars||!active?.options?.abc||active?.options?.upload;
   showScoreActions();
   showScore(score.wanted?"playing":"paused",score.position,model.limit);
   drawSheet();
@@ -1008,8 +1010,9 @@ function seedForRetake() {
 $("retake").onclick=()=>control("retake",{seconds:Number($("cut").value),seed:seedForRetake()});
 $("score-audio").onclick=()=>{
   // A score that is not the song's own writing (edited, imported, or transcribed from audio)
-  // makes a new song from the form: a cover.
-  if(score.edited||!active?.options?.abc) {
+  // makes a new song from the form: a cover. An uploaded song is audio only — no generation
+  // cursor stands behind it — so its transcribed score makes a cover too.
+  if(score.edited||!active?.options?.abc||active?.options?.upload) {
     // A cover: the model plans the song from the form and then follows this score.
     startSong({score:score.source,abc:true,music:true});
     return;
