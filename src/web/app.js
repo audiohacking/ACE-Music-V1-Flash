@@ -452,6 +452,9 @@ function showSong() {
   const song=active?.song;
   $("song-head").hidden=$("song-place").hidden=!song;
   if(!song) return;
+  // An uploaded song is audio only: no music-token cursor stands behind it, so cutting at a
+  // point and regenerating can never work — hide the panel instead of erroring on click.
+  $("retake-panel").hidden=Boolean(active?.options?.upload);
   $("song-cover").src=$("bar-cover").src=song.cover;
   $("bar-cover-play").hidden=false;
   $("bar-like").disabled=$("bar-dislike").disabled=false;
