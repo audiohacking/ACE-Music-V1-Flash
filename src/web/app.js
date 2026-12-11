@@ -216,9 +216,7 @@ function onScore(model, edited) {
   if (document.activeElement!==$("abc-source") || edited) $("abc-source").value=model.source;
   $("roll-hint").hidden=model.notes.length>0;
   $("play-score").disabled=!model.limit;
-  // An ABC retake regenerates from the session's own score state: only a song generated with
-  // a score has one. Uploaded songs and songs generated without a score cannot retake.
-  $("score-retake").disabled=!modelReady||edited||!model.bars||!active?.options?.abc||active?.options?.upload;
+  $("score-retake").disabled=!modelReady||edited||!model.bars;
   showScoreActions();
   showScore(score.wanted?"playing":"paused",score.position,model.limit);
   drawSheet();
@@ -452,9 +450,6 @@ function showSong() {
   const song=active?.song;
   $("song-head").hidden=$("song-place").hidden=!song;
   if(!song) return;
-  // An uploaded song is audio only: no music-token cursor stands behind it, so cutting at a
-  // point and regenerating can never work — hide the panel instead of erroring on click.
-  $("retake-panel").hidden=Boolean(active?.options?.upload);
   $("song-cover").src=$("bar-cover").src=song.cover;
   $("bar-cover-play").hidden=false;
   $("bar-like").disabled=$("bar-dislike").disabled=false;
