@@ -643,6 +643,13 @@ setupPrompts();
 $("song-prompt-save").onclick=()=>{
   if(active) savePrompt({caption:active.options.caption,lyrics:active.options.lyrics,name:$("song-title").value},$("song-prompt-save"));
 };
+// The desktop webview has no HTML5 drag and drop, so the reference slot's drag hint cannot
+// be the only way to fill it: this button sets the reference from the song being viewed.
+$("song-reference").onclick=()=>{
+  if(!active) return;
+  setReference({id:active.id,title:$("song-title").value.trim()||active.song?.title||"",seconds:0});
+  $("reference").scrollIntoView({behavior:"smooth",block:"center"});
+};
 $("reuse-inputs").onclick=()=>{
   if(!active) return;
   for(const [key,value] of Object.entries(active.options)) {
