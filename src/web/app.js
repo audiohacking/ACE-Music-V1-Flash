@@ -1371,6 +1371,7 @@ $("song-score").onclick=showSongScore;
 function showReference() {
   const slot=$("reference");
   slot.dataset.filled=String(Boolean(reference));
+  $("reference-picker").hidden=true;
   $("reference-clear").hidden=!reference;
   $("output-choice").hidden=Boolean(reference);
   if(reference) $("reference-name").textContent=reference.title;
@@ -1378,6 +1379,43 @@ function showReference() {
   if(!reference) $("reference-note").textContent="";
   showGenerate();
 }
+// Every library song for the reference picker, first page first.
+async function librarySessions(){
+  const rows=[];
+  for(let offset=0;;offset+=20){
+    const page=await (await api(`/api/sessions?offset=${offset}`)).json();
+    rows.push(...(page.sessions||[]));
+    if(!page.more||offset>=180) break;
+  }
+  return rows;
+}
+// Drag cannot be the only way in: WebKit webviews drop custom drag types from the session,
+// and touch or keyboard cannot drag at all. Clicking the empty slot lists the library.
+async function pickReference(){
+  const picker=$("reference-picker");
+  if(!picker.hidden){ picker.hidden=true; return; }
+  let rows;
+  try { rows=await librarySessions(); }
+  catch(e){ error(e.message); return; }
+  if(!rows.length) return;
+  picker.textContent="";
+  for(const row of rows){
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent=`${row.title} · ${clock(row.seconds)}`;
+    button.onclick=()=>{ picker.hidden=true; setReference(row); };
+    picker.append(button);
+  }
+  picker.hidden=false;
+}
+$("reference").addEventListener("click",(e)=>{
+  if(reference||e.target.closest("button")) return;
+  pickReference();
+});
+document.addEventListener("click",(e)=>{
+  const picker=$("reference-picker");
+  if(picker&&!picker.hidden&&!e.target.closest("#reference")) picker.hidden=true;
+});
 async function setReference(song) {
   reference={...song,abc:""};
   showReference();
@@ -1406,17 +1444,27 @@ async function setReference(song) {
 }
 $("reference-clear").onclick=()=>{ reference=null; showReference(); };
 $("reference").addEventListener("dragover",(e)=>{
-  if(!e.dataTransfer.types.includes(SONG_TYPE)) return;
+  // Some WebKit versions lose the custom type from the drag session while keeping
+  // text/plain; accept either and let the drop handler verify what it actually got.
+  const types=e.dataTransfer.types;
+  if(!types.includes(SONG_TYPE)&&!types.includes("text/plain")) return;
   e.preventDefault();
   $("reference").dataset.over="true";
 });
 $("reference").addEventListener("dragleave",()=>{ delete $("reference").dataset.over; });
-$("reference").addEventListener("drop",(e)=>{
+$("reference").addEventListener("drop",async(e)=>{
   delete $("reference").dataset.over;
   const data=e.dataTransfer.getData(SONG_TYPE);
-  if(!data) return;
+  if(data){ e.preventDefault(); setReference(JSON.parse(data)); return; }
+  // A WebKit session that lost the custom type still carries the text/plain title the
+  // drag wrote; find that song in the library instead.
+  const title=e.dataTransfer.getData("text/plain");
+  if(!title) return;
   e.preventDefault();
-  setReference(JSON.parse(data));
+  try {
+    const row=(await librarySessions()).find((item)=>item.title===title);
+    if(row) setReference(row);
+  } catch(err){ error(err.message); }
 });
 
 // Upload a song into the library.
