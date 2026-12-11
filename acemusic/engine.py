@@ -756,6 +756,15 @@ def main():
     # The service reads this protocol as UTF-8 on every platform, and its log keeps the
     # diagnostics of any script a caption or a model message can contain.
     utf8_streams()
+    # A Finder-launched app inherits a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), but the
+    # tools that shell out to FFmpeg — decoding uploads of formats libsndfile cannot read,
+    # and SheetSage2 cover transcription — live in the usual Homebrew and user locations.
+    # Make FFmpeg findable however the service was started; appended, never shadowing.
+    path_entries = os.environ.get("PATH", "").split(os.pathsep)
+    for extra in ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")):
+        if Path(extra).is_dir() and extra not in path_entries:
+            path_entries.append(extra)
+    os.environ["PATH"] = os.pathsep.join(path_entries)
     # Diagnostics go to stderr, which the service keeps in its log; stdout is the protocol.
     configure("engine")
     output, sys.stdout = sys.stdout, sys.stderr
