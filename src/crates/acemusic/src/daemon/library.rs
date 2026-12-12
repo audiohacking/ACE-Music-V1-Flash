@@ -182,6 +182,11 @@ impl App {
             if !get("workspace").is_empty() && public_song["workspace"] != get("workspace") {
                 continue;
             }
+            // The liked filter keeps only songs with a positive rating; the sort still
+            // orders whatever is shown.
+            if get("liked") == "1" && job.song["rating"].as_i64().unwrap_or(0) <= 0 {
+                continue;
+            }
             if let Some(members) = &members
                 && !members
                     .as_array()

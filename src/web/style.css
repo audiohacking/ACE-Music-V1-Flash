@@ -233,6 +233,15 @@ form { display:grid; gap:16px }
 .score-tools input { flex:1; min-width:60px }
 .score-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px }
 .foot-tools { display:flex; align-items:center; gap:8px }
+/* The liked filter lights its heart; the move dialog is one quiet list. */
+#liked-filter[aria-pressed=true] { color:var(--alarm) }
+#move-dialog { width:min(420px,92vw); padding:0; border:1px solid var(--line); border-radius:20px; color:var(--text); background:var(--surface) }
+#move-dialog .section-head { margin:0; padding:15px 20px; border-bottom:1px solid var(--line) }
+#move-title:focus { outline:0 }
+#move-close { font:26px/1 system-ui }
+.move-song { margin:12px 20px 0 }
+.move-list { display:grid; gap:6px; padding:12px 20px 18px }
+.move-list button { text-align:start; height:auto; min-height:var(--h-field); padding:8px 14px }
 .hint { margin-top:10px; color:var(--dim); font-size:12.5px }
 .accent { background:var(--signal); color:var(--on-signal) }
 .accent:not(:disabled):hover { background:#4a70ff }

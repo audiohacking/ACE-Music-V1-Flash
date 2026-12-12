@@ -306,7 +306,7 @@ function stored(key) { try { return localStorage.getItem(key); } catch { return 
 function store(key, value) { try { localStorage.setItem(key,value); } catch { /* storage may be unavailable */ } }
 
 let collections={workspaces:[],playlists:[]};
-let workspace=stored("workspace")||"default", playlist="", sort=stored("sort")||"newest";
+let workspace=stored("workspace")||"default", playlist="", sort=stored("sort")||"newest", likedFilter=stored("liked-filter")==="1";
 const workspaceName=(item)=>item.name||t("library.default_workspace");
 function choice(value, text) {
   const option=document.createElement("option");
@@ -377,6 +377,14 @@ $("workspace").onchange=()=>{ workspace=$("workspace").value; store("workspace",
 $("playlist-filter").onchange=()=>{ playlist=$("playlist-filter").value; loadHistory(); };
 $("sort").value=sort;
 $("sort").onchange=()=>{ sort=$("sort").value; store("sort",sort); loadHistory(); };
+// Liked-only is a state, not a sort: the sort still orders whatever the filter shows.
+$("liked-filter").setAttribute("aria-pressed",String(likedFilter));
+$("liked-filter").onclick=()=>{
+  likedFilter=!likedFilter;
+  store("liked-filter",likedFilter?"1":"0");
+  $("liked-filter").setAttribute("aria-pressed",String(likedFilter));
+  loadHistory();
+};
 function showView(mode) {
   $("history-list").dataset.view=mode;
   document.querySelectorAll("[data-mode]").forEach((button)=>button.setAttribute("aria-pressed",String(button.dataset.mode===mode)));
@@ -472,6 +480,7 @@ async function loadHistory(append=false) {
   if(!append) { historyOffset=0; historyDay=undefined; }
   historyLoading=true;
   const params=new URLSearchParams({q:$("history-query").value,offset:historyOffset,workspace,playlist,sort});
+  if(likedFilter) params.set("liked","1");
   try {
     const page=await (await api(`/api/sessions?${params}`)).json();
     if(request!==historyRequest) return;
@@ -564,6 +573,7 @@ async function loadHistory(append=false) {
       };
       addItem("song.new_version",()=>newVersion(item.id).catch((e)=>error(e.message)));
       addItem("song.continue",()=>continueSong(item).catch((e)=>error(e.message)));
+      addItem("song.move_workspace",()=>openMoveDialog(item));
       addItem("song.stem_split",async()=>{
         try {
           openVersion(await (await api(`/api/sessions/${item.id}`)).json(),false,true);
@@ -669,6 +679,29 @@ async function splitStems(id) {
     list.append(failure);
   }
 }
+// Move a song between workspaces, from the row menu, without opening the song.
+function openMoveDialog(item) {
+  const current=item.workspace||"default";
+  const home=collections.workspaces.find((space)=>space.id===current);
+  $("move-song").textContent=`${item.title} · ${workspaceName(home||{name:current})}`;
+  const list=$("move-list");
+  list.replaceChildren();
+  for(const space of collections.workspaces) {
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent=workspaceName(space);
+    button.disabled=space.id===current;
+    button.onclick=async()=>{
+      try {
+        await updateSong(item.id,{workspace:space.id});
+        $("move-dialog").close();
+      } catch(e) { error(e.message); }
+    };
+    list.append(button);
+  }
+  $("move-dialog").showModal();
+}
+$("move-close").onclick=()=>$("move-dialog").close();
 // Delete: a finished song and its whole folder leave the library for good.
 async function deleteSong(id) {
   const version=versions.get(id);
