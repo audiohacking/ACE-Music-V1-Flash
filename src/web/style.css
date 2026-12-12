@@ -97,23 +97,19 @@ summary::-webkit-details-marker { display:none }
   transform:rotate(-45deg); transition:transform .15s; margin:0 2px }
 .fold[open] > summary::before,.log details[open] summary::before { transform:rotate(45deg) }
 
-/* Panels: Generate on the left, the library on the right, the score docked under both. */
-.shell { display:grid; grid-template-rows:minmax(0,1fr) auto; gap:12px; padding:10px 12px; min-height:0 }
-.panes { display:grid; grid-template-columns:minmax(360px,2fr) minmax(340px,3fr); gap:12px; min-height:0 }
-.panes > section { min-width:0; min-height:0; overflow:auto; padding:24px; background:var(--surface); border-radius:var(--r-panel); scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+/* Panels: Generate on the left, the library on the right, each scrolling on its own. */
+.shell { display:grid; grid-template-columns:minmax(360px,2fr) minmax(340px,3fr); gap:12px; padding:10px 12px; min-height:0 }
+.shell > section { min-width:0; min-height:0; overflow:auto; padding:24px; background:var(--surface); border-radius:var(--r-panel); scrollbar-width:thin; scrollbar-color:var(--line) transparent }
 .history { display:flex; flex-direction:column; gap:14px }
 .history .section-head { margin-bottom:0 }
-/* The score dock: the conversion part stays on screen, grouped, never hidden. */
-.score-dock { display:flex; flex-direction:column; gap:8px; background:var(--surface); border-radius:var(--r-panel); padding:14px 24px 16px; height:clamp(300px,38vh,400px); min-height:0 }
-.dock-head { margin-bottom:0; flex:none }
-.dock-head .figures { max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px }
-#score-panel { display:flex; flex-direction:column; gap:8px; flex:1; min-height:0 }
-#score-panel .score-head { flex:none; margin-bottom:0 }
-#score-panel .score-area { flex:1; min-height:110px; height:auto }
-#score-panel .score-tools { flex:none; margin:0 }
-#score-panel .score-foot { flex:none; margin-top:0 }
-#score-panel #edit-note { flex:none; margin-top:0 }
-#score-panel #score-audio { flex:none }
+/* The score opens on demand — a dialog the cover flow, the song view or the top bar invokes. */
+#score-dialog { width:min(1080px,96vw); max-height:92dvh; padding:0; border:1px solid var(--line); border-radius:20px; color:var(--text); background:var(--surface); overflow:hidden }
+#score-dialog[open] { display:grid; grid-template-rows:auto minmax(0,1fr) }
+#score-dialog::backdrop { background:rgb(0 0 0 / .72) }
+#score-dialog .section-head { margin:0; padding:15px 20px; border-bottom:1px solid var(--line) }
+#score-dialog-title:focus { outline:0 }
+#score-dialog-close { font:26px/1 system-ui }
+#score-panel { display:grid; align-content:start; gap:8px; padding:18px 22px; overflow-y:auto }
 
 /* Create */
 form { display:grid; gap:16px }
@@ -225,7 +221,7 @@ form { display:grid; gap:16px }
 .fold[open] > summary { margin-bottom:14px }
 
 .score-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px }
-.score-area { background:#000; border-radius:var(--r-field); overflow:auto; position:relative }
+.score-area { height:clamp(280px,52vh,560px); background:#000; border-radius:var(--r-field); overflow:auto; position:relative }
 #roll-view { height:100% }
 #roll { display:block; width:100%; height:100%; touch-action:none }
 #roll-hint { position:absolute; top:44%; width:100%; padding:0 16px; color:var(--dim); text-align:center; pointer-events:none }
@@ -396,12 +392,11 @@ button svg { pointer-events:none }
 @media (min-width:2200px) {
   .top,.shell,.playbar { width:100%; max-width:2200px; margin-left:auto; margin-right:auto }
 }
-/* Narrower than two comfortable panes: they stack and the page scrolls; the dock and the play bar stay. */
+/* Narrower than two comfortable panes: they stack and the page scrolls; the play bar stays. */
 @media (max-width:1100px) {
   body { height:auto; min-height:100dvh; display:block }
-  .panes { grid-template-columns:minmax(0,1fr) }
-  .panes > section { overflow:visible }
-  .score-dock { height:clamp(260px,42vh,340px) }
+  .shell { grid-template-columns:minmax(0,1fr); align-items:start }
+  .shell > section { overflow:visible }
   #history-list { max-height:none; overflow:visible; flex:none }
   .actions { position:static; margin:0; padding:0 }
   .playbar { position:sticky; bottom:0; z-index:4; background:var(--base); grid-template-columns:minmax(0,1fr) minmax(0,1.7fr) auto; gap:18px; padding:12px 18px 14px }
@@ -411,8 +406,7 @@ button svg { pointer-events:none }
   .top { flex-wrap:wrap; gap:10px 14px; padding:12px 14px 4px }
   .top-nav { order:3; width:100%; overflow-x:auto; scrollbar-width:none }
   .shell { gap:10px; padding:8px }
-  .panes > section { padding:20px 18px; border-radius:24px }
-  .score-dock { padding:12px 16px 14px; border-radius:24px }
+  .shell > section { padding:20px 18px; border-radius:24px }
   .fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .playbar { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; padding:10px 14px 12px }
   .bar-centre { display:contents }
@@ -492,6 +486,9 @@ button svg { pointer-events:none }
 .reference[data-over=true] { border-color:var(--signal); background:#0a1230 }
 .reference .hint { order:3; grid-column:1/-1; margin:0 0 4px }
 .reference .hint:empty { display:none }
+/* The reference's transcribed score, one quiet button: the score opens on demand. */
+.reference-score { display:flex; justify-content:flex-end; margin-top:-6px }
+.reference-score button { height:28px; padding:0 12px; font-size:12.5px }
 /* The empty slot is also the click path: WebKit webviews cannot always carry a drag. */
 .reference:not([data-filled=true]) { cursor:pointer }
 #reference-picker { order:4; grid-column:1/-1; display:flex; flex-direction:column; gap:2px; max-height:240px; overflow:auto; margin-top:4px }

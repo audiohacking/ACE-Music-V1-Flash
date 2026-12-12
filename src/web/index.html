@@ -36,10 +36,8 @@
   <header class="top">
     <div class="brand"><img src="/logo.jpg" alt="" width="30" height="30"><strong>ACE Music</strong><span class="edition">v1 Flash</span></div>
     <nav class="top-nav" aria-label="Sections">
-      <button type="button" id="nav-generate" class="nav-action" data-panel="compose" data-i18n="nav.generate">生成</button>
-      <button type="button" id="nav-library" class="nav-action" data-panel="history" data-i18n="nav.library">曲库</button>
       <button type="button" id="nav-song" class="nav-action" data-dialog="song-dialog" data-i18n="nav.song">歌曲</button>
-      <button type="button" id="nav-score" class="nav-action" data-dock="score-dock" data-i18n="nav.score">乐谱</button>
+      <button type="button" id="nav-score" class="nav-action" data-dialog="score-dialog" data-i18n="nav.score">乐谱</button>
       <button type="button" id="nav-settings" class="nav-action" data-dialog="settings-dialog" data-i18n="nav.settings">设置</button>
     </nav>
     <details class="model" id="model-chip" data-state="connecting">
@@ -60,7 +58,6 @@
     </div>
   </header>
   <main class="shell">
-   <div class="panes">
     <section class="compose" id="compose-pane" aria-labelledby="compose-title">
       <div class="section-head"><h1 id="compose-title" data-i18n="compose.title">生成</h1><div class="head-tools">
         <button type="button" id="random" class="quiet glyph" data-i18n-attr="title:compose.random;aria-label:compose.random"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.6"/><circle class="pip" cx="5.6" cy="5.6" r=".95"/><circle class="pip" cx="10.4" cy="5.6" r=".95"/><circle class="pip" cx="8" cy="8" r=".95"/><circle class="pip" cx="5.6" cy="10.4" r=".95"/><circle class="pip" cx="10.4" cy="10.4" r=".95"/></svg></button>
@@ -90,6 +87,9 @@
             <p id="reference-name" data-i18n="reference.empty">点选或拖入曲库中的歌即可翻唱</p>
             <p id="reference-note" class="hint" role="status"></p>
             <div id="reference-picker" hidden></div>
+          </div>
+          <div class="reference-score" id="reference-score-row" hidden>
+            <button type="button" id="reference-score" data-i18n="score.title" data-i18n-attr="title:score.title">乐谱</button>
           </div>
           <div class="cover-strength idle" id="cover-strength">
             <div class="strength-head"><span data-i18n="cover.strength" data-i18n-attr="title:cover.strength.title">改编强度</span><strong id="strength-name"></strong></div>
@@ -186,36 +186,6 @@
       <ul id="history-list"></ul>
       <p id="history-status" role="status"></p>
     </section>
-   </div>
-    <section class="score-dock" id="score-dock" aria-labelledby="dock-title">
-      <div class="section-head dock-head"><h2 id="dock-title" data-i18n="score.title">乐谱</h2><span id="dock-song" class="figures"></span></div>
-      <div id="score-panel">
-        <div class="score-head">
-          <div class="tabs" role="tablist">
-            <button role="tab" data-view="roll" aria-selected="true" data-i18n="score.roll">钢琴卷帘</button>
-            <button role="tab" data-view="sheet" aria-selected="false" data-i18n="score.sheet">五线谱</button>
-            <button role="tab" data-view="source" aria-selected="false" data-i18n="score.source">乐谱源文</button>
-          </div>
-        </div>
-        <div class="score-area">
-          <div id="roll-view"><canvas id="roll"></canvas><p id="roll-hint" data-i18n="score.hint">生成或导入乐谱后可编辑音符</p></div>
-          <div id="sheet-view" hidden></div>
-          <div id="source-view" hidden><textarea dir="ltr" id="abc-source" spellcheck="false"></textarea><button id="apply-abc" data-i18n="score.apply">应用修改</button></div>
-        </div>
-        <div class="score-tools">
-          <button id="play-score" class="round" data-icon="play" disabled data-i18n-attr="title:score.play;aria-label:score.play"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-play" d="M5 3.2v9.6L12.8 8z"/><path class="i-pause" d="M4.5 3.5h2.2v9H4.5zM9.3 3.5h2.2v9H9.3z"/></svg></button>
-          <span id="score-position" class="figures">00:00 / 00:00</span>
-          <input id="seek-score" type="range" value="0" min="0" max="0" step=".01" data-i18n-attr="aria-label:score.position">
-          <span id="score-buffer"></span>
-        </div>
-        <button id="score-audio" type="button" class="wide accent" disabled data-i18n="score.audio">用这份乐谱生成音频</button>
-        <div class="score-foot">
-          <button id="score-retake" disabled data-i18n="score.retake">从当前小节重新生成</button>
-          <button id="import" class="quiet" data-i18n="score.import">导入乐谱</button><input id="file" type="file" accept=".abc,.txt,text/plain" hidden>
-        </div>
-        <p id="edit-note" class="hint" data-i18n="score.edit">点击选中，拖动移调或移动，Delete 删除，双击新增</p>
-      </div>
-    </section>
   </main>
 
   <dialog id="song-dialog" aria-labelledby="song-dialog-title">
@@ -284,6 +254,38 @@
   </dialog>
 
 
+  <dialog id="score-dialog" aria-labelledby="score-dialog-title">
+    <div class="section-head">
+      <h2 id="score-dialog-title" tabindex="-1" data-i18n="score.title">乐谱</h2>
+      <button type="button" id="score-dialog-close" class="quiet glyph" aria-label="关闭" data-i18n-attr="aria-label:cover.setup.close">×</button>
+    </div>
+    <div id="score-panel">
+      <div class="score-head">
+        <div class="tabs" role="tablist">
+          <button role="tab" data-view="roll" aria-selected="true" data-i18n="score.roll">钢琴卷帘</button>
+          <button role="tab" data-view="sheet" aria-selected="false" data-i18n="score.sheet">五线谱</button>
+          <button role="tab" data-view="source" aria-selected="false" data-i18n="score.source">乐谱源文</button>
+        </div>
+      </div>
+      <div class="score-area">
+        <div id="roll-view"><canvas id="roll"></canvas><p id="roll-hint" data-i18n="score.hint">生成或导入乐谱后可编辑音符</p></div>
+        <div id="sheet-view" hidden></div>
+        <div id="source-view" hidden><textarea dir="ltr" id="abc-source" spellcheck="false"></textarea><button id="apply-abc" data-i18n="score.apply">应用修改</button></div>
+      </div>
+      <div class="score-tools">
+        <button id="play-score" class="round" data-icon="play" disabled data-i18n-attr="title:score.play;aria-label:score.play"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-play" d="M5 3.2v9.6L12.8 8z"/><path class="i-pause" d="M4.5 3.5h2.2v9H4.5zM9.3 3.5h2.2v9H9.3z"/></svg></button>
+        <span id="score-position" class="figures">00:00 / 00:00</span>
+        <input id="seek-score" type="range" value="0" min="0" max="0" step=".01" data-i18n-attr="aria-label:score.position">
+        <span id="score-buffer"></span>
+      </div>
+      <button id="score-audio" type="button" class="wide accent" disabled data-i18n="score.audio">用这份乐谱生成音频</button>
+      <div class="score-foot">
+        <button id="score-retake" disabled data-i18n="score.retake">从当前小节重新生成</button>
+        <button id="import" class="quiet" data-i18n="score.import">导入乐谱</button><input id="file" type="file" accept=".abc,.txt,text/plain" hidden>
+      </div>
+      <p id="edit-note" class="hint" data-i18n="score.edit">点击选中，拖动移调或移动，Delete 删除，双击新增</p>
+    </div>
+  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="section-head">
       <h2 id="settings-title" tabindex="-1" autofocus data-i18n="settings.title">设置</h2>

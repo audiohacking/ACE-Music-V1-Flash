@@ -1007,7 +1007,6 @@ function openVersion(version, fresh=false, dialog=false) {
   setDownloadFormat($("download-format").value);
   $("download-box").hidden=false;
   $("seed").textContent=t("now.seed",{seed:version.options.seed});
-  $("dock-song").textContent=version.song?.title||"";
   $("trace").replaceChildren();
   timeline=[]; firstAudio=undefined; windowDecoded=false;
   drawTimeline();
@@ -1477,7 +1476,7 @@ async function showSongScore() {
     if(!result||active?.id!==id) return;
     rawABC=result.abc;
     score.update(result.abc,true,false);
-    focusScoreDock();
+    openScoreDialog();
     error(t(result.source==="song"?"cover.own":"cover.ready",{took:result.transcribe_seconds}));
   } catch(e) { error(e.message); }
   finally { showScoreActions(); }
@@ -1490,6 +1489,7 @@ function showReference() {
   slot.dataset.filled=String(Boolean(reference));
   $("reference-picker").hidden=true;
   $("reference-clear").hidden=!reference;
+  $("reference-score-row").hidden=!reference?.abc;
   // Cover-process controls stay visible; the strength slider dims until a reference exists.
   $("cover-strength").classList.toggle("idle",!reference);
   if(reference) $("reference-name").textContent=reference.title;
@@ -1569,6 +1569,7 @@ async function setReference(song) {
     if(!result) { reference=null; showReference(); return; }
     reference.abc=result.abc;
     reference.seconds=result.seconds;
+    showReference();   // the slot now offers the transcribed score
     await bringLyrics(song);
     $("reference-note").textContent=t("reference.ready",{seconds:Math.round(result.seconds)});
   } catch(e) {
@@ -1590,6 +1591,13 @@ for(const button of document.querySelectorAll(".strength-stops button")) {
 }
 showStrength();
 $("reference-clear").onclick=()=>{ reference=null; showReference(); };
+// The reference's transcribed score, on demand: open it in the score dialog.
+$("reference-score").onclick=()=>{
+  if(!reference?.abc) return;
+  rawABC=reference.abc;
+  score.update(reference.abc,true,false);
+  openScoreDialog();
+};
 $("reference").addEventListener("dragover",(e)=>{
   // Some WebKit versions lose the custom type from the drag session while keeping
   // text/plain; accept either and let the drop handler verify what it actually got.
@@ -1644,18 +1652,19 @@ function openSongDialog() {
   if(view==="roll") score.draw();
   if(view==="sheet") drawSheet();
 }
-// The score lives in the dock below the panes: focusing it scrolls there and redraws.
-function focusScoreDock() {
-  $("score-dock").scrollIntoView({behavior:"smooth",block:"nearest"});
+// The score opens on demand: the cover flow, the song view's Cover button or the top bar.
+function openScoreDialog() {
+  const dialog=$("score-dialog");
+  if(!dialog.open) dialog.showModal();
   if(view==="roll") score.draw();
   if(view==="sheet") drawSheet();
 }
 $("song-dialog-close").onclick=()=>$("song-dialog").close();
+$("score-dialog-close").onclick=()=>$("score-dialog").close();
 for(const button of document.querySelectorAll(".nav-action")) {
   button.onclick=()=>{
-    if(button.dataset.panel) $(button.dataset.panel+"-pane").scrollIntoView({behavior:"smooth",block:"start"});
-    else if(button.dataset.dock) focusScoreDock();
-    else if(button.dataset.dialog) $(button.dataset.dialog).showModal();
+    if(button.dataset.dialog==="score-dialog") openScoreDialog();
+    else $(button.dataset.dialog).showModal();
   };
 }
 
