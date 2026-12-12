@@ -49,6 +49,9 @@ pub struct Node {
     pub port: u16,
     pub mem_gib: u64,
     pub ver: String,
+    /// Whether this node's API also listens on the local network, so peers may reach
+    /// it with its token (model copies, remote generation).
+    pub lan: bool,
 }
 
 /// A peer heard on the network, with when it was last heard.
@@ -60,6 +63,7 @@ struct Peer {
     port: u16,
     mem_gib: u64,
     ver: String,
+    lan: bool,
     first_seen: Instant,
     last_seen: Instant,
 }
@@ -102,6 +106,7 @@ impl Lan {
             u16::try_from(hello.get("port").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
         let mem_gib = hello.get("mem_gib").and_then(Value::as_u64).unwrap_or(0);
         let ver = hello.get("ver").and_then(Value::as_str).unwrap_or("").to_string();
+        let lan = hello.get("lan").and_then(Value::as_bool).unwrap_or(false);
         let mut peers = self.peers.lock().unwrap();
         match peers.get_mut(id) {
             Some(peer) => {
@@ -111,6 +116,7 @@ impl Lan {
                 peer.port = port;
                 peer.mem_gib = mem_gib;
                 peer.ver = ver;
+                peer.lan = lan;
                 peer.last_seen = now;
             }
             None => {
@@ -123,6 +129,7 @@ impl Lan {
                         port,
                         mem_gib,
                         ver,
+                        lan,
                         first_seen: now,
                         last_seen: now,
                     },
@@ -148,6 +155,7 @@ impl Lan {
                     "port": peer.port,
                     "mem_gib": peer.mem_gib,
                     "ver": peer.ver,
+                    "lan": peer.lan,
                     "seen_secs": now.saturating_duration_since(peer.first_seen).as_secs(),
                 })
             })
@@ -166,6 +174,7 @@ impl Lan {
             "port": self.node.port,
             "mem_gib": self.node.mem_gib,
             "ver": self.node.ver,
+            "lan": self.node.lan,
         })
     }
 }
@@ -178,6 +187,7 @@ fn hello(node: &Node) -> Vec<u8> {
         "port": node.port,
         "mem_gib": node.mem_gib,
         "ver": node.ver,
+        "lan": node.lan,
     }))
     .unwrap_or_default()
 }
@@ -258,7 +268,41 @@ pub fn node(port: u16, hardware: &Hardware, saved: &Value) -> Node {
         port,
         mem_gib: hardware.ram_bytes.unwrap_or(0) / GIB,
         ver: env!("CARGO_PKG_VERSION").to_string(),
+        lan: saved.get("lan_listen").and_then(Value::as_bool).unwrap_or(false),
     }
+}
+
+/// A fresh pairing token for the local-network listener.
+pub fn fresh_token() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Whether a request from `remote_loopback` may reach the API. Loopback clients are
+/// the machine's own UI and CLI and never need a token; a request from elsewhere on
+/// the network must present the node's token. With no token set, remote requests are
+/// refused — the listener is fail-closed.
+pub fn authorized(remote_loopback: bool, presented: Option<&str>, expected: Option<&str>) -> bool {
+    if remote_loopback {
+        return true;
+    }
+    let Some(expected) = expected.filter(|token| !token.is_empty()) else {
+        return false;
+    };
+    let Some(presented) = presented else {
+        return false;
+    };
+    token_equals(presented, expected)
+}
+
+/// String equality that does not stop at the first differing byte, so comparing a
+/// token leaks neither its length nor its content through timing.
+fn token_equals(presented: &str, expected: &str) -> bool {
+    let (a, b) = (presented.as_bytes(), expected.as_bytes());
+    let mut difference = a.len() ^ b.len();
+    for (x, y) in a.iter().zip(b.iter()) {
+        difference |= usize::from(x ^ y);
+    }
+    difference == 0
 }
 
 static SHARED: OnceLock<Arc<Lan>> = OnceLock::new();
@@ -334,6 +378,7 @@ mod tests {
             port: 23765,
             mem_gib: 64,
             ver: "0.1.0".into(),
+            lan: false,
         }
     }
 
@@ -344,6 +389,7 @@ mod tests {
             port: 1,
             mem_gib: 1,
             ver: "0.1.0".into(),
+            lan: false,
         }
     }
 
@@ -355,6 +401,7 @@ mod tests {
             "port": 23765,
             "mem_gib": 32,
             "ver": "0.1.0",
+            "lan": true,
         })
     }
 
@@ -461,5 +508,42 @@ mod tests {
             Instant::now()
         ));
         assert_eq!(lan.view(Instant::now()).len(), 1);
+    }
+
+    #[test]
+    fn loopback_needs_no_token_and_the_network_must_have_one() {
+        assert!(authorized(true, None, None));
+        assert!(authorized(true, Some("anything"), Some("secret")));
+        assert!(authorized(false, Some("secret"), Some("secret")));
+        assert!(!authorized(false, Some("wrong"), Some("secret")));
+        assert!(!authorized(false, None, Some("secret")));
+        assert!(!authorized(false, Some("secret"), None));
+        assert!(!authorized(false, Some("secret"), Some("")));
+    }
+
+    #[test]
+    fn token_comparison_covers_length_and_every_byte() {
+        assert!(token_equals("abcdef", "abcdef"));
+        assert!(!token_equals("abcdef", "abcdeg"));
+        assert!(!token_equals("abcdef", "abcde"));
+        assert!(!token_equals("", "x"));
+        assert!(token_equals("", ""));
+    }
+
+    #[test]
+    fn a_fresh_token_is_a_unique_uuid() {
+        let first = fresh_token();
+        assert_eq!(first.len(), 36);
+        assert_ne!(first, fresh_token());
+    }
+
+    #[test]
+    fn the_lan_flag_of_a_peer_is_recorded_and_reported() {
+        let lan = Lan::new(listener_node());
+        let now = Instant::now();
+        assert!(lan.note(&peer_hello("peer-a"), "192.168.1.20", now));
+        let peers = lan.view(now);
+        assert_eq!(peers[0]["lan"], true);
+        assert_eq!(lan.self_view()["lan"], false);
     }
 }

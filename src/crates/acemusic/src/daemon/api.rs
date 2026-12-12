@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    extract::{Request, State},
+    extract::{connect_info::ConnectInfo, Request, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
+    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -112,7 +113,9 @@ pub fn serve(listener: std::net::TcpListener, app: Arc<App>) -> Result<()> {
     runtime.block_on(async {
         let router = Router::new().fallback(handler).with_state(app.clone());
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        axum::serve(listener, router)
+        // Peer requests are authenticated by where they came from, so the connection
+        // address rides along with every request.
+        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(shutdown(app))
             .await
             .map_err(Into::into)
@@ -152,7 +155,11 @@ async fn wait_for_shutdown(app: &App) {
     }
 }
 
-async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
+async fn handler(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
     // Bound request bodies and the number buffered at once; audio exports stream from disk.
     static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
     static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -161,6 +168,21 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
         .await
         .expect("request semaphore stays open");
     let (parts, body) = request.into_parts();
+    // A request from elsewhere on the network must carry the node's token; the
+    // machine's own clients on loopback never do. Fail closed with no token set.
+    let presented = parts
+        .headers
+        .get("x-acemusic-token")
+        .and_then(|value| value.to_str().ok());
+    let saved = acemusic::settings::read();
+    let expected = saved.get("lan_token").and_then(Value::as_str);
+    if !acemusic::lan::authorized(addr.ip().is_loopback(), presented, expected) {
+        return (
+            StatusCode::FORBIDDEN,
+            "This service does not accept local-network requests without its token",
+        )
+            .into_response();
+    }
     let path = parts.uri.path().to_string();
     let _upload = if path == "/api/library/upload" {
         Some(
@@ -464,6 +486,55 @@ fn dispatch(
                 .trim();
             acemusic::settings::merge(&json!({"tools": tools}))?;
             json!({"tools": tools})
+        }
+        // Whether this service's API also listens on the local network, and the token
+        // peers present to reach it (model copies, remote generation). The bind
+        // address is fixed at startup, so a change to the listen state restarts the
+        // service — but never while a song is being generated.
+        ("GET", "/api/lan") => {
+            let saved = acemusic::settings::read();
+            json!({
+                "listen": saved.get("lan_listen").and_then(Value::as_bool).unwrap_or(false),
+                "token": saved.get("lan_token").and_then(Value::as_str).unwrap_or(""),
+            })
+        }
+        ("POST", "/api/lan") => {
+            let listen = data
+                .get("listen")
+                .and_then(Value::as_bool)
+                .context("listen must be true or false")?;
+            let saved = acemusic::settings::read();
+            let current = saved
+                .get("lan_listen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if listen != current && !app.current_group()?.is_empty() {
+                bail!("A song is being generated; change the network listen state when it has finished");
+            }
+            let mut values = json!({"lan_listen": listen});
+            if listen
+                && saved
+                    .get("lan_token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                values["lan_token"] = json!(acemusic::lan::fresh_token());
+            }
+            acemusic::settings::merge(&values)?;
+            if listen != current {
+                app.restart.store(true, Ordering::Release);
+                app.closing.store(true, Ordering::Release);
+                let mut reply = Reply::json(json!({"restarting": true, "listen": listen}))?;
+                reply.status = 202;
+                return Ok(reply);
+            }
+            let token = acemusic::settings::read()
+                .get("lan_token")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            json!({"listen": listen, "token": token, "restarting": false})
         }
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
