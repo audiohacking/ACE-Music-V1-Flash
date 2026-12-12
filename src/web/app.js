@@ -118,17 +118,21 @@ $("bar-cover").onload=()=>{
 // Audio can be made from a finished, unedited score: a new version keeps the score as it is.
 // An imported or edited score makes a new song instead (a cover), with the description and
 // lyrics in the form.
-let scoreShown=false;
 function showScoreActions() {
   const own=active&&active.status==="complete"&&rawABC&&!score.edited;
   $("score-audio").disabled=!modelReady||!(own||(score.edited&&score.source));
   $("song-score").disabled=!active||active.status!=="complete";
   showGenerate();
 }
-// With a reference song, the cover waits for that song's score.
+// With a reference song, the cover waits for that song's score — unless it only lends its
+// style, which needs no score. Running songs never block Generate: submitting while they
+// run adds another song to the queue, and the strip in the library shows what is running.
 function showGenerate() {
-  const busy=["queued","running","pausing"].includes(currentState);
-  $("generate").disabled=busy||!modelReady||Boolean(reference&&!reference.abc);
+  $("generate").disabled=!modelReady||Boolean(reference&&!reference.abc&&!reference.styleOnly);
+  if($("generate").dataset.i18n!=="model.offline.button") {
+    const busy=["queued","running","pausing"].includes(currentState);
+    $("generate").textContent=busy?t("compose.add_queue"):t("compose.generate");
+  }
 }
 // Set when a cover was clicked: play as soon as the song's first audio is here.
 let autoplay=false;
@@ -157,7 +161,6 @@ function showAudio(state, position, frontier) {
   $("retake").disabled=!modelReady||!isReady;
   buffering("audio",state);
   if (state==="playing") mark("audio_first_render");
-  if (state==="playing" && active) hearing(active.id);
 }
 
 function showScore(state, position, frontier) {
@@ -295,62 +298,6 @@ const THUMB='<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
 function stored(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function store(key, value) { try { localStorage.setItem(key,value); } catch { /* storage may be unavailable */ } }
 
-// Two requests the page makes of its listener: star the repository, and try the hosted model.
-// Each is shown at most NUDGE_LIMIT times, at most once a day, and never again once its link
-// was pressed or "don't ask again" was chosen. A song counts as heard after NUDGE_HEARD seconds
-// of playing; the 1st, 5th and 20th song heard ask for a star. Liking a song asks too, and
-// disliking one points to the hosted model. The counts are kept in this browser.
-const NUDGE_LINKS={star:"https://github.com/ACE-Music/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
-const NUDGE_LIMIT=3, NUDGE_SONGS=[1,5,20], NUDGE_GAP=24*3600*1000, NUDGE_SECONDS=15, NUDGE_HEARD=30;
-let nudgeTimer=0, nudgeKind="";
-// Playing time of the song on the player, and the songs already counted on this page.
-const listening={id:"",seconds:0,at:0}, heardHere=new Set();
-function nudgeState() {
-  try { return {songs:0,star:{shown:0},online:{shown:0},...JSON.parse(stored("nudges")||"{}")}; }
-  catch { return {songs:0,star:{shown:0},online:{shown:0}}; }
-}
-function hideNudge() { clearTimeout(nudgeTimer); $("nudge").hidden=true; }
-function nudge(kind, reason) {
-  const state=nudgeState(), mine=state[kind];
-  if (mine.done || mine.shown>=NUDGE_LIMIT || Date.now()-(mine.last||0)<NUDGE_GAP || !$("nudge").hidden) return;
-  mine.shown+=1; mine.last=Date.now();
-  store("nudges",JSON.stringify(state));
-  nudgeKind=kind;
-  $("nudge-text").textContent=t(`nudge.${kind}.${reason}`);
-  $("nudge-go").textContent=t(`nudge.${kind}.go`);
-  $("nudge-go").href=NUDGE_LINKS[kind];
-  $("nudge").hidden=false;
-  clearTimeout(nudgeTimer);
-  nudgeTimer=setTimeout(hideNudge,NUDGE_SECONDS*1000);
-}
-function settleNudge() {
-  const state=nudgeState();
-  state[nudgeKind].done=true;
-  store("nudges",JSON.stringify(state));
-  hideNudge();
-}
-// Called while a song plays: adds the time since the last call, and counts the song once.
-function hearing(id) {
-  const now=performance.now();
-  if (listening.id!==id) { listening.id=id; listening.seconds=0; listening.at=now; }
-  // A long gap is a pause or a hidden page, not listening.
-  listening.seconds+=Math.min(1,(now-listening.at)/1000);
-  listening.at=now;
-  if (listening.seconds>=NUDGE_HEARD && !heardHere.has(id)) { heardHere.add(id); songHeard(); }
-}
-function songHeard() {
-  const state=nudgeState();
-  state.songs+=1;
-  store("nudges",JSON.stringify(state));
-  if (state.songs>=NUDGE_SONGS[Math.min(state.star.shown,NUDGE_SONGS.length-1)]) nudge("star","song");
-}
-$("nudge-go").onclick=settleNudge;        // the link opens in its own tab
-$("nudge-never").onclick=settleNudge;
-$("nudge-later").onclick=hideNudge;
-// Saving a song to a file is a good moment as well.
-$("download").addEventListener("click",()=>nudge("star","song"));
-// The header's own star link counts as the request answered.
-document.querySelector(".top .star").onclick=()=>{ nudgeKind="star"; settleNudge(); };
 let collections={workspaces:[],playlists:[]};
 let workspace=stored("workspace")||"default", playlist="", sort=stored("sort")||"newest";
 const workspaceName=(item)=>item.name||t("library.default_workspace");
@@ -436,7 +383,7 @@ async function playSong(id) {
     if(active?.id===id) { await player.toggle(); return; }
     player.initialize().catch(()=>{});      // start the audio output inside the click
     autoplay=true;
-    openVersion(await (await api(`/api/sessions/${id}`)).json());
+    openVersion(await (await api(`/api/sessions/${id}`)).json(),false,true);
   } catch(e) { error(e.message); }
 }
 // The song before or after the current one, in the order the library shows.
@@ -470,9 +417,7 @@ async function updateSong(id, changes) {
   loadHistory();
 }
 // Pressing the rating a song already has clears it.
-const rate=(id,current,value)=>updateSong(id,{rating:current===value?0:value}).then(()=>{
-  if(current!==value) nudge(value>0?"star":"online",value>0?"like":"dislike");
-}).catch((e)=>error(e.message));
+const rate=(id,current,value)=>updateSong(id,{rating:current===value?0:value}).catch((e)=>error(e.message));
 for(const [name,value] of [["like",1],["dislike",-1]]) {
   for(const place of ["song","bar"]) {
     $(`${place}-${name}`).innerHTML=THUMB;
@@ -545,6 +490,7 @@ async function loadHistory(append=false) {
       const title=document.createElement("span"), caption=document.createElement("span"), facts=document.createElement("span"), rating=document.createElement("span");
       li.className="song";
       li.dataset.rating=item.rating;
+      li.dataset.status=item.status;
       li.draggable=true;
       li.addEventListener("dragstart",(e)=>{
         e.dataTransfer.setData(SONG_TYPE,JSON.stringify({id:item.id,title:item.title,seconds:item.seconds}));
@@ -577,7 +523,7 @@ async function loadHistory(append=false) {
       open.append(title,caption,facts);
       open.onclick=async()=>{
         autoplay=false;
-        try { openVersion(await (await api(`/api/sessions/${item.id}`)).json()); }
+        try { openVersion(await (await api(`/api/sessions/${item.id}`)).json(),false,true); }
         catch(e) { error(e.message); }
       };
       rating.className="song-rate";
@@ -593,7 +539,33 @@ async function loadHistory(append=false) {
         button.onclick=()=>rate(item.id,item.rating,value);
         rating.append(button);
       }
-      li.append(play,open,rating);
+      // Per-track actions: every song can seed the next one.
+      const menu=document.createElement("details");
+      menu.className="menu song-menu";
+      const summary=document.createElement("summary");
+      summary.textContent="⋯";
+      summary.setAttribute("aria-label",t("song.more"));
+      const items=document.createElement("div");
+      items.className="menu-items";
+      const addItem=(key,handler,danger)=>{
+        const entry=document.createElement("button");
+        entry.type="button";
+        entry.textContent=t(key);
+        if(danger) entry.className="danger";
+        entry.onclick=()=>{ menu.open=false; handler(); };
+        items.append(entry);
+      };
+      addItem("song.new_version",()=>newVersion(item.id).catch((e)=>error(e.message)));
+      addItem("song.continue",()=>continueSong(item).catch((e)=>error(e.message)));
+      addItem("song.stem_split",async()=>{
+        try {
+          openVersion(await (await api(`/api/sessions/${item.id}`)).json(),false,true);
+          await splitStems(item.id);
+        } catch(e) { error(e.message); }
+      });
+      addItem("song.delete",()=>deleteSong(item.id),true);
+      menu.append(summary,items);
+      li.append(play,open,rating,menu);
       list.append(li);
     }
     historyOffset+=page.sessions.length;
@@ -627,6 +599,185 @@ const loadMore=()=>{ if(historyMore && !historyLoading && nearEnd()) loadHistory
 $("history-list").onscroll=loadMore;
 window.addEventListener("scroll",loadMore,{passive:true});
 window.addEventListener("resize",loadMore);
+
+// Per-track actions: every song can seed the next one — a version, a continuation, stems,
+// or removal. That is the circular workflow: music makes music.
+function requestFromOptions(options, song) {
+  const request={caption:options.caption||"",lyrics:options.lyrics||"",workspace:song?.workspace||workspace,seed:-1};
+  for(const key of ["abc","music","duration","max_duration","bpm","keyscale","timesignature","redo","sampler","steps","cfg_scale","sampling","concurrency","score_batch","streaming","score"]) {
+    if(options[key]!==undefined&&options[key]!==null) request[key]=options[key];
+  }
+  return request;
+}
+// A new version: the same recipe with a fresh seed — an instant variant of the song.
+async function newVersion(id) {
+  const version=versions.get(id)||await (await api(`/api/sessions/${id}`)).json();
+  const created=await (await api("/api/sessions",requestFromOptions(version.options,version.song))).json();
+  loadHistory();
+  openVersion(created,true,true);
+}
+// Continue: the song becomes its own reference, and the form suggests a longer length.
+async function continueSong(row) {
+  await setReference(row);
+  const duration=$("form").elements.duration;
+  if(!duration.value&&row.seconds>0) duration.value=Math.round(row.seconds*1.5);
+  $("compose-pane").scrollIntoView({behavior:"smooth",block:"start"});
+}
+// Stem split: demucs runs in the tools folder's own environment; the result streams into
+// the song dialog, each stem playable and downloadable.
+async function splitStems(id) {
+  const box=$("stems-box"), list=$("stems-list");
+  box.hidden=false;
+  list.replaceChildren();
+  const working=document.createElement("p");
+  working.className="hint";
+  working.textContent=t("song.stems.working");
+  list.append(working);
+  try {
+    const result=await (await api(`/api/sessions/${id}/stems`,{})).json();
+    list.replaceChildren();
+    for(const name of Object.keys(result.stems||{})) {
+      const row=document.createElement("div");
+      row.className="stem-row";
+      const label=document.createElement("span");
+      label.className="stem-name";
+      label.textContent=name;
+      const audio=document.createElement("audio");
+      audio.controls=true;
+      audio.preload="none";
+      audio.src=`/api/sessions/${id}/stems?name=${encodeURIComponent(name)}`;
+      const download=document.createElement("a");
+      download.className="link";
+      download.href=audio.src;
+      download.download=`${name}.wav`;
+      download.textContent=t("song.stems.download");
+      row.append(label,audio,download);
+      list.append(row);
+    }
+  } catch(e) {
+    list.replaceChildren();
+    const failure=document.createElement("p");
+    failure.className="hint";
+    failure.textContent=serverText(e.message);
+    list.append(failure);
+  }
+}
+// Delete: a finished song and its whole folder leave the library for good.
+async function deleteSong(id) {
+  const version=versions.get(id);
+  const title=version?.song?.title||id.slice(0,8);
+  if(!confirm(t("song.delete.confirm",{title}))) return;
+  try {
+    const response=await fetch(`/api/sessions/${id}`,{method:"DELETE"});
+    if(!response.ok) throw new Error((await response.json().catch(()=>({}))).error||t("error.request",{status:response.status}));
+    versions.delete(id);
+    if(active?.id===id) resetSongView();
+    loadHistory();
+  } catch(e) { error(e.message); }
+}
+function resetSongView() {
+  epoch++;                      // retire any watch loop of the deleted song
+  active=undefined;
+  player.reset();
+  changeState("idle");
+  $("song-head").hidden=$("song-place").hidden=true;
+  $("song-title").value="";
+  $("seed").textContent="";
+  $("song-caption").textContent="";
+  $("song-lyrics").textContent="";
+  $("stems-box").hidden=true;
+  $("stems-list").replaceChildren();
+  setMetadata({});
+  $("bar-cover-play").hidden=true;
+  $("bar-title").textContent="";
+  $("download-box").hidden=true;
+  showAudio("paused",0,0);
+  $("song-dialog").close();
+}
+
+// The queue strip: what generates now and what waits behind it, from the service's own
+// report. Generate never blocks on it — new songs join the queue.
+const stripCache=new Map();
+let stripWasActive=false;
+async function jobControl(id, action) {
+  try { await (await api(`/api/sessions/${id}/${action}`,{})).json(); }
+  catch(e) { error(e.message); }
+  setTimeout(refreshProgress,250);
+}
+function progressRow(version, running) {
+  const item=document.createElement("div");
+  item.className="progress-item";
+  const row=document.createElement("div");
+  row.className="progress-row";
+  const title=document.createElement("span");
+  title.className="progress-title";
+  title.textContent=version.song?.title||version.id.slice(0,8);
+  row.append(title);
+  const done=version.samples||0;
+  const target=Math.round((version.options?.duration||0)*48000);
+  const time=document.createElement("span");
+  time.className="progress-time";
+  time.textContent=target?`${clock(done/48000)} / ${clock(target)}`:clock(done/48000);
+  row.append(time);
+  if(running) {
+    const stage=document.createElement("span");
+    stage.className="progress-stage";
+    stage.textContent=done>0?t("queue.rendering"):t("queue.planning");
+    row.append(stage);
+    const actions=document.createElement("div");
+    actions.className="progress-row";
+    const paused=version.status==="paused";
+    const pause=document.createElement("button");
+    pause.type="button";
+    pause.textContent=paused?t("compose.resume"):t("compose.pause");
+    pause.onclick=()=>jobControl(version.id,paused?"resume":"pause");
+    const stop=document.createElement("button");
+    stop.type="button";
+    stop.textContent=t("compose.stop");
+    stop.onclick=()=>jobControl(version.id,"stop");
+    actions.append(pause,stop);
+    item.append(row,actions);
+    if(target>0) {
+      const bar=document.createElement("div");
+      bar.className="progress-bar";
+      const fill=document.createElement("i");
+      fill.style.width=`${Math.min(100,(100*done)/target).toFixed(1)}%`;
+      bar.append(fill);
+      item.append(bar);
+    }
+    return item;
+  }
+  const cancel=document.createElement("button");
+  cancel.type="button";
+  cancel.textContent=t("queue.cancel");
+  cancel.onclick=()=>jobControl(version.id,"stop");
+  item.append(row,cancel);
+  return item;
+}
+async function refreshProgress() {
+  if(mode!=="live") return;
+  let info;
+  try { info=await (await api("/api/info")).json(); } catch { return; }
+  const strip=$("in-progress");
+  const current=info.current||[], queued=info.queued||[];
+  if(!current.length&&!queued.length) {
+    strip.hidden=true;
+    if(stripWasActive) { stripWasActive=false; strip.replaceChildren(); stripCache.clear(); loadHistory(); }
+    return;
+  }
+  stripWasActive=true;
+  strip.hidden=false;
+  strip.replaceChildren();
+  for(const id of [...current,...queued]) {
+    const cached=stripCache.get(id);
+    if(!cached||Date.now()-cached.at>1200) {
+      try { stripCache.set(id,{version:await (await api(`/api/sessions/${id}`)).json(),at:Date.now()}); }
+      catch { continue; }
+    }
+    strip.append(progressRow(stripCache.get(id).version,current.includes(id)));
+  }
+}
+setInterval(refreshProgress,2000);
 function flash(button, key) {
   const original=button.dataset.i18n;
   button.textContent=t(key);
@@ -645,9 +796,17 @@ $("song-prompt-save").onclick=()=>{
 // be the only way to fill it: this button sets the reference from the song being viewed.
 $("song-reference").onclick=()=>{
   if(!active) return;
-  setReference({id:active.id,title:$("song-title").value.trim()||active.song?.title||"",seconds:0});
+  setReference({id:active.id,title:$("song-title").value.trim()||active.song?.title||"",seconds:active.options.duration||0});
   $("reference").scrollIntoView({behavior:"smooth",block:"center"});
 };
+$("song-version").onclick=()=>{ $("song-more").open=false; if(active) newVersion(active.id).catch((e)=>error(e.message)); };
+$("song-continue").onclick=()=>{
+  $("song-more").open=false;
+  if(!active) return;
+  continueSong({id:active.id,title:$("song-title").value.trim()||active.song?.title||"",seconds:active.options.duration||0}).catch((e)=>error(e.message));
+};
+$("song-stems").onclick=()=>{ $("song-more").open=false; if(active) splitStems(active.id); };
+$("song-delete").onclick=()=>{ $("song-more").open=false; if(active) deleteSong(active.id); };
 $("reuse-inputs").onclick=()=>{
   if(!active) return;
   for(const [key,value] of Object.entries(active.options)) {
@@ -659,6 +818,8 @@ $("reuse-inputs").onclick=()=>{
   }
   if(active.options.sampling) fillSampling(active.options.sampling);
   $("form").elements.output.value=!active.options.abc?"audio":active.options.music?"both":"score";
+  $("instrumental").checked=!active.options.lyrics;
+  $("instrumental").onchange();
   showOutput();
   flash($("reuse-inputs"),"history.reused");
 };
@@ -742,12 +903,6 @@ async function consume(event, version, token) {
   }
   if (event.event==="metadata"||event.event==="metadata_preview") setMetadata(event.metadata);
   if (event.event==="abc") {
-    // A score that is being written now comes into view by itself.
-    if(submitted && !scoreShown) {
-      scoreShown=true;
-      $("score-panel").open=true;
-      $("score-panel").scrollIntoView({behavior:"smooth",block:"start"});
-    }
     rawABC=event.text.replace(/<\/?a?b?c?$/,"");
     requestScore(rawABC,false,token);
   }
@@ -835,7 +990,7 @@ async function watch(version, token, cursor=0) {
   }
 }
 
-function openVersion(version, fresh=false) {
+function openVersion(version, fresh=false, dialog=false) {
   if (!versions.has(version.id)) versions.set(version.id,version);
   else Object.assign(versions.get(version.id),version);
   version=versions.get(version.id);
@@ -868,7 +1023,6 @@ function openVersion(version, fresh=false) {
   $("score-retake").disabled=true;
   $("cut").value=0;
   rawABC="";
-  scoreShown=false;
   clearTimeout(scoreTimer); scoreTimer=undefined;
   scorePending=undefined;
   player.reset(); score.reset();
@@ -880,6 +1034,7 @@ function openVersion(version, fresh=false) {
   changeState(version.status);
   $("reuse-inputs").disabled=false;
   watch(version,++epoch);
+  if(dialog) openSongDialog();
 }
 
 async function control(action, payload={}) {
@@ -898,10 +1053,11 @@ async function control(action, payload={}) {
 $("form").addEventListener("submit",(e)=>{
   e.preventDefault();
   // A cover plans the song from the form, then follows the reference song's score; it is as
-  // long as that song unless the form asks for another length.
+  // long as that song unless the form asks for another length. Style-only borrows no score.
   if(!reference) { startSong(); return; }
-  const extra={score:reference.abc,abc:true,music:true};
-  if(!$("form").elements.duration.value) extra.duration=Math.round(reference.seconds*100)/100;
+  const extra={};
+  if(reference.seconds>0&&!$("form").elements.duration.value) extra.duration=Math.round(reference.seconds*100)/100;
+  if(!reference.styleOnly) Object.assign(extra,{score:reference.abc,abc:true,music:true});
   startSong(extra);
 });
 // Start a new song from the form; `extra` replaces form values (a cover passes its score).
@@ -929,7 +1085,7 @@ async function startSong(extra={}) {
     if(autoplay) player.initialize().catch(()=>{});
     const before=performance.now();
     const version=await (await api("/api/sessions",values)).json();
-    openVersion(version,true);
+    openVersion(version,true,true);
     submitted=before;
     loadHistory();       // a batch queues further songs; they are listed in the history
   } catch(err) { error(err.message); changeState(active?.status||"idle"); }
@@ -1167,34 +1323,19 @@ async function connectToModel() {
 // Streaming is about audio; a score alone has nothing to stream.
 function showOutput() { $("form").elements.streaming.disabled=$("form").elements.output.value==="score"; }
 $("form").querySelectorAll("input[name=output]").forEach((input)=>{ input.onchange=showOutput; });
+// Instrumental is an explicit intent: the lyrics field stands down, and a disabled field is
+// simply not part of the request.
+$("instrumental").onchange=()=>{
+  const lyrics=$("form").elements.lyrics;
+  lyrics.disabled=$("instrumental").checked;
+  if(lyrics.disabled) lyrics.value="";
+};
 
-// The song column can take the whole window and go back.
-function showSongFull(full) {
-  document.body.classList.toggle("song-full",full);
-  $("expand-song").setAttribute("aria-pressed",String(full));
-  labelGlyph($("expand-song"),full?"now.collapse":"now.expand");
-  document.querySelector(".stage").scrollTop=0;
-  if(view==="roll") score.draw();
-  if(view==="sheet") drawSheet();
-}
 // An icon button's name lives in its tooltip and accessible label, and follows the language.
 function labelGlyph(button,key) {
   button.dataset.i18nAttr=`title:${key};aria-label:${key}`;
   button.title=t(key); button.setAttribute("aria-label",t(key));
 }
-$("expand-song").onclick=()=>showSongFull(!document.body.classList.contains("song-full"));
-document.addEventListener("keydown",(event)=>{
-  if(event.key==="Escape" && document.body.classList.contains("song-full")) showSongFull(false);
-});
-
-// The score canvases have no size while their panel is closed.
-$("score-panel").addEventListener("toggle",()=>{
-  try { localStorage.setItem("score-open",String($("score-panel").open)); } catch { /* storage may be unavailable */ }
-  if(!$("score-panel").open) return;
-  if(view==="sheet") drawSheet();
-  if(view==="roll") score.draw();
-});
-try { if(localStorage.getItem("score-open")==="false") $("score-panel").open=false; } catch { /* storage may be unavailable */ }
 
 for(const code of languages) {
   const option=document.createElement("option");
@@ -1283,31 +1424,6 @@ $("download-format").addEventListener("change",(event)=>{
   setDownloadFormat(["flac","mp3","wav"].includes(saved) ? saved : "flac");
 }
 
-// The musical score panel can fill the window; the piano roll redraws itself when its size changes.
-// The panel is enlarged with a class, so it works where the browser refuses native full screen
-// (an embedded view, an iframe); native full screen is asked for on top of it.
-function setScoreExpanded(on){
-  const panel=$("score-panel");
-  panel.classList.toggle("expanded",on);
-  if (on) panel.open=true;
-  document.body.classList.toggle("score-expanded",on);
-  $("score-fullscreen").setAttribute("aria-pressed",String(on));
-  labelGlyph($("score-fullscreen"),on ? "score.exit_fullscreen" : "score.fullscreen");
-  if (on && panel.requestFullscreen) panel.requestFullscreen().catch(()=>{});
-  if (!on && document.fullscreenElement) document.exitFullscreen();
-  window.dispatchEvent(new Event("resize"));
-}
-$("score-fullscreen").onclick=event=>{
-  event.preventDefault();
-  setScoreExpanded(!$("score-panel").classList.contains("expanded"));
-};
-// Leaving native full screen (Esc) also restores the panel.
-document.addEventListener("fullscreenchange",()=>{
-  if (!document.fullscreenElement && $("score-panel").classList.contains("expanded")) setScoreExpanded(false);
-});
-document.addEventListener("keydown",event=>{
-  if (event.key==="Escape" && $("score-panel").classList.contains("expanded")) setScoreExpanded(false);
-});
 
 // Covers. A song's score is its own, or SheetSage2's (installed by the user) for uploaded
 // and audio-only songs; a cover is a new song that follows it.
@@ -1341,8 +1457,8 @@ $("cover-check").onclick=async()=>{
 };
 // The score of a library song, transcribed by SheetSage2 if it has none. Resolves to null when
 // SheetSage2 still has to be installed: the action runs again after the install.
-async function songScore(id, retry) {
-  const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+async function songScore(id, retry, melody=false) {
+  const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({melody_only:melody})});
   const body=await response.json().catch(()=>({}));
   if(response.status===409&&body.install) { error(""); askInstall(retry); return null; }
   if(!response.ok) throw new Error(body.error||t("error.request",{status:response.status}));
@@ -1359,8 +1475,7 @@ async function showSongScore() {
     if(!result||active?.id!==id) return;
     rawABC=result.abc;
     score.update(result.abc,true,false);
-    $("score-panel").open=true;
-    $("score-panel").scrollIntoView({behavior:"smooth",block:"start"});
+    openScoreDialog();
     error(t(result.source==="song"?"cover.own":"cover.ready",{took:result.transcribe_seconds}));
   } catch(e) { error(e.message); }
   finally { showScoreActions(); }
@@ -1374,6 +1489,7 @@ function showReference() {
   $("reference-picker").hidden=true;
   $("reference-clear").hidden=!reference;
   $("output-choice").hidden=Boolean(reference);
+  $("cover-strength").hidden=!reference;
   if(reference) $("reference-name").textContent=reference.title;
   else applyStatic(slot);
   if(!reference) $("reference-note").textContent="";
@@ -1416,23 +1532,36 @@ document.addEventListener("click",(e)=>{
   const picker=$("reference-picker");
   if(picker&&!picker.hidden&&!e.target.closest("#reference")) picker.hidden=true;
 });
+const coverStrength=()=>document.querySelector('input[name="cover_strength"]:checked')?.value||"literal";
+// The same melody usually carries the same words: bring the song's lyrics along when the
+// form has none yet.
+async function bringLyrics(song) {
+  const lyrics=$("form").elements.lyrics;
+  if(lyrics.disabled||lyrics.value.trim()) return;
+  const details=await api(`/api/sessions/${song.id}`).then((response)=>response.json()).catch(()=>null);
+  if(details?.options?.lyrics) lyrics.value=details.options.lyrics;
+}
 async function setReference(song) {
   reference={...song,abc:""};
   showReference();
+  const strength=coverStrength();
+  if(strength==="style") {
+    // Style-only borrows the feel of the song, not its score: lyrics and length still come along.
+    reference.styleOnly=true;
+    await bringLyrics(song);
+    if(reference?.id!==song.id) return;
+    $("reference-note").textContent=t("reference.style",{seconds:Math.round(song.seconds||0)});
+    showGenerate();
+    return;
+  }
   $("reference-note").textContent=t("cover.transcribing");
   try {
-    const result=await songScore(song.id,()=>setReference(song));
+    const result=await songScore(song.id,()=>setReference(song),strength==="melody");
     if(reference?.id!==song.id) return;
     if(!result) { reference=null; showReference(); return; }
     reference.abc=result.abc;
     reference.seconds=result.seconds;
-    // The same melody usually carries the same words: bring the song's lyrics along when the
-    // form has none yet.
-    const lyrics=$("form").elements.lyrics;
-    if(!lyrics.value.trim()) {
-      const details=await api(`/api/sessions/${song.id}`).then((response)=>response.json()).catch(()=>null);
-      if(details?.options?.lyrics) lyrics.value=details.options.lyrics;
-    }
+    await bringLyrics(song);
     $("reference-note").textContent=t("reference.ready",{seconds:Math.round(result.seconds)});
   } catch(e) {
     // Clear the slot first: clearing it also clears its note, which has to show the error.
@@ -1441,6 +1570,11 @@ async function setReference(song) {
     $("reference-note").textContent=serverText(e.message);
   }
   showGenerate();
+}
+// Changing the strength re-reads the reference: melody asks SheetSage2 for the two melody
+// lines, literal for the full transcription, style drops the score entirely.
+for(const input of document.querySelectorAll('input[name="cover_strength"]')) {
+  input.onchange=()=>{ if(reference) setReference({id:reference.id,title:reference.title,seconds:reference.seconds||0}); };
 }
 $("reference-clear").onclick=()=>{ reference=null; showReference(); };
 $("reference").addEventListener("dragover",(e)=>{
@@ -1484,10 +1618,35 @@ $("upload-file").onchange=async(e)=>{
     $("history-status").textContent="";
     loadHistory();
     autoplay=false;
-    openVersion(version);
+    openVersion(version,false,true);
   } catch(err) { $("history-status").textContent=serverText(err.message); }
   finally { $("upload-song").disabled=false; }
 };
+
+// The song and the score live in dialogs over the two panes; the top bar opens them, and the
+// pane buttons scroll to a pane where the window is too narrow to show both at once.
+function openSongDialog() {
+  const dialog=$("song-dialog");
+  if(!dialog.open) dialog.showModal();
+  if(view==="roll") score.draw();
+  if(view==="sheet") drawSheet();
+}
+function openScoreDialog() {
+  const dialog=$("score-dialog");
+  if(!dialog.open) dialog.showModal();
+  if(view==="roll") score.draw();
+  if(view==="sheet") drawSheet();
+}
+$("song-dialog-close").onclick=()=>$("song-dialog").close();
+$("score-dialog-close").onclick=()=>$("score-dialog").close();
+for(const button of document.querySelectorAll(".nav-action")) {
+  button.onclick=()=>{
+    if(button.dataset.panel) $(button.dataset.panel+"-pane").scrollIntoView({behavior:"smooth",block:"start"});
+    else if(button.dataset.dialog==="song-dialog") openSongDialog();
+    else if(button.dataset.dialog==="score-dialog") openScoreDialog();
+    else $(button.dataset.dialog).showModal();
+  };
+}
 
 // Settings: how the models run, where they are read from and where generated audio is
 // kept. Saving restarts the service with them; the page reloads once it answers again.
@@ -1546,7 +1705,6 @@ const launchChoices=()=>{
     ...Object.fromEntries(LAUNCH_SWITCHES.map((name)=>[name,$(`launch-${name}`).checked]))};
 };
 document.querySelectorAll('input[name="launch-mode"]').forEach((input)=>{ input.onchange=showLaunchMode; });
-$("settings-open").onclick=()=>$("settings-dialog").showModal();
 // The desktop client opens the page with ?client=desktop; only there is there a tray.
 if (new URLSearchParams(location.search).get("client")==="desktop") {
   api("/api/desktop").then((response)=>response.json()).then((desktop)=>{
@@ -1563,6 +1721,7 @@ $("settings-close").onclick=()=>$("settings-dialog").close();
 api("/api/settings").then((response)=>response.json()).then((directories)=>{
   $("models-directory").value=directories.models;
   $("audio-directory").value=directories.audio;
+  $("tools-directory").value=directories.tools||"";
   $("directories").hidden=false;
 }).catch((failure)=>{
   // The tunnel serves generation and model status. Settings belong to its upstream service.
@@ -1573,6 +1732,13 @@ api("/api/settings").then((response)=>response.json()).then((directories)=>{
     $("save-directories").disabled=true;
   }
 });
+// The stem tools folder is read by the engine on every split; saving it never restarts.
+$("tools-directory").onchange=async()=>{
+  try {
+    await api("/api/tools",{tools:$("tools-directory").value.trim()});
+    $("directories-note").textContent=t("settings.tools.saved");
+  } catch(failure) { $("directories-note").textContent=serverText(failure.message); }
+};
 api("/api/launch").then((response)=>response.json()).then(showLaunch).catch(()=>{});
 $("save-directories").onclick=async()=>{
   try {

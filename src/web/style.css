@@ -1,6 +1,7 @@
-/* ACE Music V1 Flash workbench, in the look of the ACE Music web app: black ground,
-   rounded dark panels, pill controls, one blue for the primary action. Three panels that
-   scroll on their own (create, history, song) over a player bar. */
+/* ACE Music producer workbench: black ground, rounded dark panels, pill controls, one blue
+   for the primary action. Two panes that scroll on their own (Generate, Library) over a
+   player bar; the song and the score open as dialogs. Nothing hides at any width — panes
+   stack instead. */
 :root {
   --base:#050505; --surface:#131313; --raised:#1f1f1f; --line:#2b2b2b;
   --text:#f6f6f6; --dim:#8e8e8e; --signal:#2f5bff; --on-signal:#ffffff; --ready:#4ade80; --alarm:#ff6b5e;
@@ -38,7 +39,7 @@ button:disabled { opacity:.4; cursor:default }
 :focus-visible { outline:2px solid var(--signal); outline-offset:2px }
 .quiet { background:transparent; color:var(--dim); padding:0 10px }
 .quiet:not(:disabled):hover { background:var(--raised); color:var(--text) }
-/* Icon-only quiet buttons (full screen): expand arrows, collapse arrows when pressed. */
+/* Icon-only quiet buttons: collapse arrows when pressed. */
 .glyph { display:inline-grid; place-items:center; width:var(--h-tool); padding:0 }
 .glyph svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round }
 .glyph .i-collapse,.glyph[aria-pressed=true] .i-expand { display:none }
@@ -55,40 +56,16 @@ input[type=checkbox],input[type=range] { accent-color:var(--signal) }
 label { display:grid; gap:7px; color:var(--dim); font-size:12.5px }
 label input,label textarea,label select { color:var(--text); font-size:14px }
 
-/* Top bar */
-/* Each item keeps one line. When a long translation does not fit, the right-hand group moves
-   to a second row as a whole instead of clipping text or pushing the language menu off screen. */
+/* Top bar: brand, section navigation, model state, run state, language. */
 .top { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; padding:14px 22px 4px }
-.brand { display:flex; align-items:center; gap:8px; color:inherit; text-decoration:none; white-space:nowrap; flex:none }
+.brand { display:flex; align-items:center; gap:8px; color:inherit; white-space:nowrap; flex:none }
 .brand img { border-radius:8px; margin-right:2px }
 .brand strong { font-size:22px; font-weight:800; letter-spacing:-.02em }
 .edition { color:var(--flash); font-weight:700; font-size:15px }
-/* The hosted model: the one link in the bar that asks to be pressed. */
-.online { display:flex; align-items:center; gap:6px; height:var(--h-tool); padding:0 14px; border-radius:999px;
-  border:1px solid var(--flash); color:var(--flash); font-size:13px; font-weight:600; text-decoration:none; white-space:nowrap }
-.online:hover { background:var(--flash); color:#1a0d00 }
-.star { display:flex; align-items:center; gap:7px; height:var(--h-tool); padding:0 13px; border-radius:999px;
-  background:var(--raised); color:var(--text); font-size:13px; font-weight:600; text-decoration:none; white-space:nowrap }
-.star:hover { background:var(--hover) }
-.outside { display:grid; place-items:center; flex:none; width:var(--h-tool); height:var(--h-tool); border-radius:999px; color:var(--dim) }
-.outside:hover { color:var(--text); background:var(--hover) }
-/* A narrower bar keeps the brand, the hosted model and the star; the other links go first.
-   At 1200px and below the star is an icon and the model chip is its coloured lamp (its state
-   is read in the chip's menu), so every language keeps one row down to a 1000px window. */
-@media (max-width:1200px) {
-  .outside,.star span { display:none }
-  #model-state { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
-  .top .model summary { gap:0 }
-}
-@media (max-width:1000px) { .online span[aria-hidden] { display:none } }
-@media (max-width:700px) { .brand img,.online { display:none } }
-/* A request to star the repository or to try the hosted model: a card above the player bar. */
-#nudge { position:fixed; right:18px; bottom:96px; z-index:60; width:min(360px,calc(100vw - 36px)); padding:16px 18px;
-  border:1px solid var(--line); border-radius:var(--r-card); background:var(--raised); box-shadow:0 18px 40px rgb(0 0 0 / .55) }
-#nudge p { margin:0 0 12px; font-size:14px }
-.nudge-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
-#nudge-go { display:inline-flex; align-items:center; height:var(--h-tool); padding:0 16px; border-radius:999px;
-  font-size:13px; text-decoration:none; margin-right:auto }
+.top-nav { display:flex; gap:2px; background:#000; border-radius:999px; padding:3px; flex:none }
+.nav-action { display:flex; align-items:center; height:28px; padding:0 14px; border-radius:999px; background:transparent; color:var(--dim); font-size:13px; font-weight:600 }
+.nav-action:not(:disabled):hover { background:transparent; color:var(--text) }
+.nav-action[aria-current=true] { background:var(--raised); color:var(--text) }
 .model { position:relative; flex:none }
 .model summary { display:flex; align-items:center; gap:9px; height:var(--h-tool); cursor:pointer; padding:0 14px; border-radius:999px; background:var(--surface); font-size:13px; white-space:nowrap }
 .model summary::-webkit-details-marker { display:none }
@@ -105,25 +82,6 @@ label input,label textarea,label select { color:var(--text); font-size:14px }
 #model-readiness { color:var(--dim); font-size:12.5px }
 .model[data-state=failed] #model-readiness { color:var(--alarm) }
 .top-right { margin-left:auto; display:flex; align-items:center; gap:14px; flex:none; white-space:nowrap }
-/* Below 1500px the bar hides the run state while it is only "idle" and tightens its gaps; below
-   1340px the model chip also drops its detail (precision, core passes, window), so the longer
-   translations still fit on one row at the default 1280px window. */
-@media (max-width:1340px) { .model-parts { display:none } }
-@media (max-width:1500px) {
-  .run-state[data-state=idle] { display:none }
-  .top { column-gap:14px }
-  .top-right { gap:10px }
-}
-#profile-dialog { width:min(1080px,96vw); max-height:90dvh; border:1px solid var(--line);
-  padding:24px; border-radius:var(--r-panel); color:var(--text); background:var(--surface) }
-#profile-dialog::backdrop { background:rgb(0 0 0 / .72) }
-.profile-controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:16px 0 }
-.profile-controls label { display:grid; gap:4px; max-width:100%; color:var(--dim) }
-.profile-controls select { width:auto; height:var(--h-tool) }
-#profile-download { color:var(--text); align-self:center }
-#profile-bar { width:100%; height:12px; margin-top:12px; accent-color:var(--signal) }
-#profile-error { color:var(--alarm); overflow-wrap:anywhere }
-#profile-dialog h3 { margin:22px 0 7px; font-size:17px }
 .run-state { color:var(--dim) }
 .run-state[data-state=running],.run-state[data-state=queued],.run-state[data-state=pausing] { color:var(--text) }
 .run-state[data-state=failed] { color:var(--alarm) }
@@ -133,24 +91,23 @@ label input,label textarea,label select { color:var(--text); font-size:14px }
 /* Every expandable section opens with the same chevron. */
 summary { list-style:none }
 summary::-webkit-details-marker { display:none }
-.advanced > summary,.fold > summary,.log summary { display:flex; align-items:center; gap:10px }
-.advanced > summary::before,.fold > summary::before,.log summary::before,.day button::before {
+.fold > summary,.log summary { display:flex; align-items:center; gap:10px }
+.fold > summary::before,.log summary::before,.day button::before {
   content:""; flex:none; width:6px; height:6px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
   transform:rotate(-45deg); transition:transform .15s; margin:0 2px }
-.advanced[open] > summary::before,.fold[open] > summary::before,.log details[open] summary::before { transform:rotate(45deg) }
+.fold[open] > summary::before,.log details[open] summary::before { transform:rotate(45deg) }
 
-/* Panels */
-.shell { display:grid; grid-template-columns:minmax(340px,1.25fr) minmax(300px,1.1fr) minmax(320px,.95fr); gap:12px; padding:10px 12px; min-height:0 }
+/* Panels: Generate on the left, the library on the right, each scrolling on its own. */
+.shell { display:grid; grid-template-columns:minmax(360px,2fr) minmax(340px,3fr); gap:12px; padding:10px 12px; min-height:0 }
 .shell > section { min-width:0; min-height:0; overflow:auto; padding:24px; background:var(--surface); border-radius:var(--r-panel); scrollbar-width:thin; scrollbar-color:var(--line) transparent }
-.history { display:grid; grid-template-rows:auto auto minmax(0,1fr) auto; gap:14px }
+.history { display:flex; flex-direction:column; gap:14px }
 .history .section-head { margin-bottom:0 }
-/* The song alone, across the window. */
-.song-full .shell { grid-template-columns:minmax(0,1fr) }
-.song-full .compose,.song-full .history { display:none }
-.song-full .stage > * { width:100%; max-width:980px; margin-left:auto; margin-right:auto }
 
 /* Create */
-form { display:grid; gap:18px }
+form { display:grid; gap:16px }
+/* One bordered section per decision a producer makes, in flow order. */
+.form-section { display:grid; gap:14px; margin:0; padding:16px 16px 18px; border:1px solid var(--line); border-radius:var(--r-card); min-width:0 }
+.form-section > legend { padding:0 8px; color:var(--text); font-size:13px; font-weight:700; letter-spacing:.02em }
 .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
 .switches { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 14px }
 /* One segmented control for every either-or choice: output mode, score view, list or covers. */
@@ -163,7 +120,7 @@ form { display:grid; gap:18px }
 .tabs button:not(:disabled):hover,.segment > button:not(:disabled):hover { background:transparent; color:var(--text) }
 .tabs button[aria-selected=true]:hover,.segment > button[aria-pressed=true]:hover { background:var(--raised) }
 .segment input:focus-visible + span { outline:2px solid var(--signal) }
-/* Streaming: a label and a toggle switch. */
+/* Streaming and instrumental: a label and a toggle switch. */
 .switch { display:flex; align-items:center; gap:10px; color:var(--dim); font-size:13px; cursor:pointer }
 .switch input { appearance:none; -webkit-appearance:none; position:relative; width:36px; height:22px; margin:0; border-radius:999px;
   background:#3a3a3a; cursor:pointer; transition:background .2s }
@@ -174,6 +131,15 @@ form { display:grid; gap:18px }
 .switch input:focus-visible { outline:2px solid var(--signal); outline-offset:2px }
 .switch:has(input:disabled) { opacity:.45; cursor:default }
 .switch input:disabled { cursor:default }
+/* Groups inside a section: a quiet heading under a hairline. */
+.form-section .group { display:flex; align-items:center; gap:8px; margin-top:6px; padding-top:12px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; font-weight:600 }
+.form-section .group .quiet { margin-left:auto; height:26px }
+/* Cover strength: how closely the cover follows the reference. */
+.cover-strength { display:grid; gap:7px }
+.cover-strength label { display:flex; align-items:center; gap:9px; color:var(--dim); font-size:13px; cursor:pointer }
+.cover-strength input { accent-color:var(--signal); width:15px; height:15px; flex:none }
+.cover-strength input:checked + span { color:var(--text) }
+.cover-strength label:has(input:checked) { color:var(--text) }
 /* The action row: one height, one quiet fill; Generate is the only filled colour and the only word. */
 .actions > * { height:44px }
 .actions .primary { padding:0 20px; font-size:15px; font-weight:600; letter-spacing:.01em }
@@ -188,23 +154,35 @@ form { display:grid; gap:18px }
 .count input:not([type=checkbox]) { width:2.2ch; padding:0; border:0; border-radius:0; background:transparent; text-align:center;
   font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; color:var(--text); appearance:textfield; -moz-appearance:textfield }
 .count input::-webkit-inner-spin-button,.count input::-webkit-outer-spin-button { appearance:none; margin:0 }
-.advanced summary,.fold > summary { cursor:pointer; color:var(--dim); font-size:13px }
-.advanced > summary:hover { color:var(--text) }
-.advanced .fields { margin-top:12px }
-/* Groups in the advanced settings: a quiet heading under a hairline. */
-.advanced .group { display:flex; align-items:center; gap:8px; margin-top:20px; padding-top:16px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; font-weight:600 }
-.advanced .group .quiet { margin-left:auto; height:26px }
+.fold > summary { cursor:pointer; color:var(--dim); font-size:13px }
 .actions { display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:8px; align-items:center; position:sticky; bottom:-26px; padding:14px 0 26px; margin-bottom:-26px; background:var(--surface) }
 #notice { color:var(--alarm); font-size:12.5px; min-height:1em; overflow-wrap:anywhere }
 
-/* Song */
-.stage { display:grid; gap:14px; align-content:start }
-.now { display:grid; gap:16px }
-.now .section-head { margin-bottom:0; flex-wrap:wrap; gap:8px 10px }
-.now h2,.link { white-space:nowrap }
+/* In-progress strip: what is generating now and what waits behind it. */
+.in-progress { display:grid; gap:10px; padding:12px 14px; background:var(--raised); border:1px solid var(--line); border-radius:var(--r-card) }
+.progress-item { display:grid; gap:6px }
+.progress-row { display:flex; align-items:center; gap:10px; min-width:0 }
+.progress-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:650 }
+.progress-stage { color:var(--dim); font-size:12px; white-space:nowrap }
+.progress-time { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.progress-bar { height:6px; background:#000; border-radius:3px; overflow:hidden }
+.progress-bar i { display:block; height:100%; width:0; background:var(--signal); border-radius:3px; transition:width .3s }
+.progress-row button { height:28px; padding:0 10px; font-size:12px; flex:none }
+.queue-item { display:flex; align-items:center; gap:10px; min-width:0; font-size:12.5px; color:var(--dim) }
+.queue-pos { flex:none; font-variant-numeric:tabular-nums }
+.queue-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+
+/* Song dialog */
+#song-dialog { width:min(780px,94vw); max-height:90dvh; padding:0; border:1px solid var(--line); border-radius:20px; color:var(--text); background:var(--surface); overflow:hidden }
+#song-dialog[open] { display:grid; grid-template-rows:auto minmax(0,1fr) }
+#song-dialog::backdrop { background:rgb(0 0 0 / .72) }
+#song-dialog .section-head { margin:0; padding:15px 20px; border-bottom:1px solid var(--line) }
+#song-dialog-title:focus { outline:0 }
+#song-dialog-close { font:26px/1 system-ui }
+.song-body { display:grid; gap:16px; align-content:start; padding:20px 22px; overflow-y:auto }
 .facts { margin:0; display:flex; flex-wrap:wrap; gap:8px 20px; font-size:12.5px }
 /* The song's plan: one row of equal cards, label over value. */
-#metadata { display:grid; grid-template-columns:minmax(0,.9fr) minmax(0,1.3fr) minmax(0,.9fr) minmax(0,1.1fr) minmax(0,.9fr); gap:6px }
+#metadata { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:6px }
 #metadata div { display:grid; gap:3px; padding:9px 9px; background:var(--raised); border-radius:var(--r-field); min-width:0 }
 #metadata dt { font-size:11px; letter-spacing:.02em }
 #metadata dd { font-size:14px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -218,14 +196,28 @@ form { display:grid; gap:18px }
 .song-text p:empty::before { content:"—"; color:var(--dim) }
 .retake { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:end; margin-top:12px }
 .retake button { grid-column:1/-1 }
+/* Stems of the song: one row each with play and download. */
+.stems { display:grid; gap:6px }
+.stem-row { display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--raised); border-radius:var(--r-field) }
+.stem-name { flex:1; font-weight:600; text-transform:capitalize; font-size:13px }
+.stem-row button { height:28px; padding:0 10px; font-size:12px }
 
 /* Folding panels */
 .fold { background:var(--raised); border-radius:var(--r-card); padding:14px 16px }
 .fold > summary { font-weight:600; color:var(--text); font-size:13.5px }
 .fold[open] > summary { margin-bottom:14px }
+
+/* Score dialog */
+#score-dialog { width:min(1080px,96vw); max-height:92dvh; padding:0; border:1px solid var(--line); border-radius:20px; color:var(--text); background:var(--surface); overflow:hidden }
+#score-dialog[open] { display:grid; grid-template-rows:auto minmax(0,1fr) }
+#score-dialog::backdrop { background:rgb(0 0 0 / .72) }
+#score-dialog .section-head { margin:0; padding:15px 20px; border-bottom:1px solid var(--line) }
+#score-dialog-title:focus { outline:0 }
+#score-dialog-close { font:26px/1 system-ui }
+#score-panel { display:grid; align-content:start; gap:0; padding:18px 22px; overflow-y:auto }
 .score-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px }
 
-.score-area { height:clamp(240px,38vh,460px); background:#000; border-radius:var(--r-field); overflow:auto; position:relative }
+.score-area { height:clamp(280px,52vh,560px); background:#000; border-radius:var(--r-field); overflow:auto; position:relative }
 #roll-view { height:100% }
 #roll { display:block; width:100%; height:100%; touch-action:none }
 #roll-hint { position:absolute; top:44%; width:100%; padding:0 16px; color:var(--dim); text-align:center; pointer-events:none }
@@ -271,14 +263,12 @@ form { display:grid; gap:18px }
 #trace { margin:0; padding-left:20px; color:var(--dim); font-size:12.5px; line-height:1.7; font-variant-numeric:tabular-nums }
 
 /* Song head: cover, title, rating, place in the library */
-/* Song head: artwork beside the title and seed, the actions in one row under both. */
 .song-head { display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:auto auto auto; column-gap:16px; row-gap:4px; align-items:center }
 .song-head .cover-button { grid-row:1/3 }
 .song-head .song-name { display:contents }
 .song-head #song-title { grid-column:2; align-self:end }
 .song-head #seed { grid-column:2; align-self:start; padding-left:0 }
 .song-head .song-actions { grid-column:1/-1; margin-top:12px }
-.song-head #change-cover { margin-left:auto }
 /* The song's rating shows only once given, as a quiet mark; rating itself is done in the
    library and the player bar. */
 .song-head .rate[aria-pressed=false] { display:none }
@@ -314,7 +304,7 @@ button svg { pointer-events:none }
 #playlist-filter { flex:1; min-width:0 }
 #sort { width:auto }
 #history-query { border-radius:999px; padding:0 16px }
-#history-list { list-style:none; margin:0; padding:0; overflow:auto; display:grid; gap:4px; align-content:start; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+#history-list { list-style:none; margin:0; padding:0; overflow:auto; flex:1; min-height:120px; display:grid; gap:4px; align-content:start; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
 .day button { display:flex; align-items:center; gap:10px; width:100%; height:auto; padding:12px 8px 6px; background:transparent; border-radius:10px; color:var(--dim); font-size:12px; font-weight:600; text-align:start }
 .day button:not(:disabled):hover { background:transparent; color:var(--text) }
 .day button::before { transform:rotate(45deg) }
@@ -324,7 +314,7 @@ button svg { pointer-events:none }
 .text-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px }
 .text-head h3 { margin:0 }
 .copy { height:26px; font-size:12px; padding:0 10px }
-.song { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:4px; border-radius:var(--r-card); padding-left:8px }
+.song { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center; gap:4px; border-radius:var(--r-card); padding-left:8px }
 .cover-play { position:relative; height:auto; padding:0; background:transparent; border-radius:var(--r-field); line-height:0 }
 .play-mark { position:absolute; inset:0; display:grid; place-items:center; border-radius:inherit; background:rgba(0,0,0,.45); color:#fff; opacity:0 }
 .play-mark svg { width:26px; height:26px }
@@ -333,15 +323,21 @@ button svg { pointer-events:none }
 .cover-play:hover .play-mark,.cover-play:focus-visible .play-mark,.cover-play[data-playing=true] .play-mark { opacity:1 }
 .song:hover,.song:has([aria-current=true]) { background:var(--raised) }
 .song[data-rating="-1"] .song-open { opacity:.55 }
+.song[data-status=running] .song-facts { color:var(--text); font-weight:650 }
+.song[data-status=queued] .song-facts { color:#ffb547 }
 .song-open { display:grid; gap:1px; align-items:center; width:100%; height:auto; min-width:0; text-align:start; white-space:normal; padding:10px 10px; background:transparent; border-radius:var(--r-card); font-size:14px }
 .song-open:not(:disabled):hover { background:transparent }
 .cover { width:56px; height:56px; border-radius:var(--r-field); object-fit:cover; background:#000 }
 .song-title { font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .song-caption { color:var(--dim); font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .song-facts { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; white-space:pre }
-.song-rate { display:flex; gap:2px; padding-right:8px }
+.song-rate { display:flex; gap:2px; padding-right:4px }
 .song-rate .rate { width:30px; height:30px; background:transparent }
 .song-rate .rate:not(:disabled):hover { background:var(--hover) }
+.song-menu > summary { height:30px; width:30px; padding:0; justify-content:center; background:transparent; color:var(--dim); font-size:15px; border-radius:50% }
+.song-menu > summary:hover { background:var(--hover); color:var(--text) }
+.song-menu .menu-items { min-width:200px }
+.song-menu .menu-items .danger { color:var(--alarm) }
 /* Covers: a grid of large covers with the title under each. */
 #history-list[data-view=grid] { grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:14px 12px }
 #history-list[data-view=grid] .day { grid-column:1/-1; padding-bottom:0 }
@@ -351,9 +347,9 @@ button svg { pointer-events:none }
 #history-list[data-view=grid] .cover { width:100%; height:auto; aspect-ratio:1; border-radius:var(--r-card) }
 #history-list[data-view=grid] .play-mark svg { width:44px; height:44px }
 #history-list[data-view=grid] .song-rate { padding:0 }
+#history-list[data-view=grid] .song-menu { position:absolute; top:10px; right:10px }
+#history-list[data-view=grid] .song { position:relative }
 #history-status { color:var(--dim); font-size:12.5px; min-height:1.2em }
-.history-actions { display:flex; flex-wrap:wrap; gap:8px }
-.history-actions button { height:auto; min-height:var(--h-tool); padding:7px 14px; white-space:normal; text-align:start }
 
 /* Player bar: the song on the left, transport over the waveform in the middle, actions on the right */
 .playbar { position:relative; overflow:hidden; --pulse:0; --glow:255 255 255;
@@ -388,51 +384,46 @@ button svg { pointer-events:none }
 .bar-tools .rate:not(:disabled):hover { background:var(--raised) }
 .bar-tools .rate[aria-pressed=true] { background:var(--text); color:#000 }
 
-/* Very wide screens: the three panels stop growing and sit in the middle. */
+/* Very wide screens: the panes stop growing and sit in the middle. */
 @media (min-width:2200px) {
   .top,.shell,.playbar { width:100%; max-width:2200px; margin-left:auto; margin-right:auto }
 }
-/* Narrower than three comfortable panels: the page scrolls. Create and the song share the
-   first row, the library takes the full width under them, the play bar stays at the bottom. */
-@media (max-width:1280px) {
+/* Narrower than two comfortable panes: they stack and the page scrolls; the play bar stays. */
+@media (max-width:1100px) {
   body { height:auto; min-height:100dvh; display:block }
-  .shell { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start }
+  .shell { grid-template-columns:minmax(0,1fr); align-items:start }
   .shell > section { overflow:visible }
-  .stage { order:2 }
-  .history { order:3; grid-column:1/-1 }
-  #history-list { max-height:none; overflow:visible }
+  #history-list { max-height:none; overflow:visible; flex:none }
   .actions { position:static; margin:0; padding:0 }
   .playbar { position:sticky; bottom:0; z-index:4; background:var(--base); grid-template-columns:minmax(0,1fr) minmax(0,1.7fr) auto; gap:18px; padding:12px 18px 14px }
-  .song-full .history { display:none }
 }
-/* One column: phones and narrow windows. */
+/* Phones and narrow windows: everything stays; the bar reflows into two rows. */
 @media (max-width:860px) {
   .top { flex-wrap:wrap; gap:10px 14px; padding:12px 14px 4px }
-  .model-parts { display:none }
-  .shell { grid-template-columns:minmax(0,1fr); gap:10px; padding:8px }
+  .top-nav { order:3; width:100%; overflow-x:auto; scrollbar-width:none }
+  .shell { gap:10px; padding:8px }
   .shell > section { padding:20px 18px; border-radius:24px }
-  .history { grid-column:auto }
   .fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  /* Two rows: the song and the transport, then the progress across. */
   .playbar { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; padding:10px 14px 12px }
   .bar-centre { display:contents }
   .bar-buttons { gap:8px }
   .bar-progress { grid-column:1/-1 }
-  .bar-tools { display:none }
+  .bar-tools { gap:6px }
+  .bar-tools .rate { width:28px; height:28px }
   #bar-cover { width:46px; height:46px; border-radius:10px }
   .track { height:24px }
   #seek::-webkit-slider-thumb { height:24px }
   #seek::-moz-range-thumb { height:24px }
   .library-filters { flex-wrap:wrap }
   #song-cover { width:88px; height:88px }
+  .song-rate .rate { width:26px; height:26px }
 }
 @media (max-width:430px) {
   .shell > section { padding:18px 14px }
   /* One row still fits: the icon buttons are narrow. */
   .actions { grid-template-columns:minmax(0,1fr) auto auto auto }
   .segment span { padding:6px 10px }
-  .song-rate { display:none }
-  .bar-buttons #previous { display:none }
+  .form-section { padding:14px 12px 16px }
 }
 @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important } }
 
@@ -441,14 +432,6 @@ button svg { pointer-events:none }
 .download .link { background:none; padding-right:6px }
 .download select { width:auto; height:var(--h-tool); background-color:transparent; color:var(--dim); font-size:12px; padding:0 30px 0 4px !important; background-position:right 12px center }
 
-/* The musical score panel in full screen: the score takes the height the controls leave. */
-#score-panel.expanded { position:fixed; inset:0; z-index:100; margin:0; border-radius:0; background:var(--base); padding:20px 24px; overflow:auto }
-body.score-expanded { overflow:hidden }
-#score-panel.expanded .score-area { height:calc(100vh - 290px) }
-#score-panel.expanded #sheet-view { min-height:100% }
-#score-panel.expanded #abc-source { min-height:calc(100vh - 380px); width:100% }
-
-/* Directory settings inside the model menu. */
 /* Settings: how the models run and where files are kept, in one dialog. */
 #settings-dialog { width:min(560px,94vw); max-height:90dvh; padding:0; border:1px solid var(--line); border-radius:20px; color:var(--text); background:var(--surface); overflow:hidden }
 #settings-dialog[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto }
@@ -467,8 +450,8 @@ body.score-expanded { overflow:hidden }
 #launch-manual:disabled { opacity:.5 }
 #launch-manual .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
 #directories input { width:100%; font-size:12.5px }
-#service-settings button { justify-self:start; height:34px; padding:0 14px; border:1px solid var(--line); border-radius:var(--r-field); background:transparent }
-#service-settings button:not(:disabled):hover { background:var(--hover) }
+.settings-body section > button { justify-self:start; height:34px; padding:0 14px; border:1px solid var(--line); border-radius:var(--r-field); background:transparent }
+.settings-body section > button:not(:disabled):hover { background:var(--hover) }
 #stopped-dialog { max-width:28rem; padding:24px; border:1px solid var(--line); border-radius:var(--r-panel); background:var(--surface); color:var(--text) }
 #stopped-dialog h2 { margin:0 0 8px; font-size:18px }
 #stopped-dialog p { margin:0; color:var(--dim) }
@@ -485,7 +468,7 @@ body.score-expanded { overflow:hidden }
 .sampling input:not([type=checkbox]) { height:32px; padding:0 8px; border-radius:10px; font-size:13px; font-variant-numeric:tabular-nums }
 
 /* Covers: the reference song in Create, and the SheetSage2 install guide. */
-/* Reference song: one short line; a song dragged in fills it. */
+/* Reference song: one short line; a song picked or dragged in fills it. */
 .reference { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:2px 12px; min-height:var(--h-field);
   border:1px dashed var(--line); border-radius:var(--r-field); padding:4px 6px 4px 14px; transition:border-color .15s,background .15s }
 .reference-head { display:contents; color:var(--dim); font-size:12.5px }
