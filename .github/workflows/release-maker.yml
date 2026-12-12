@@ -8,6 +8,7 @@ name: Ace-Music-Maker macOS release
 # Gatekeeper from calling the app "damaged". A Developer ID (MACOS_SIGNING_IDENTITY
 # plus the APPLE_* secrets, as upstream) upgrades the same script to real signing;
 # notarization would be the next step for distribution beyond local use.
+# Releases are plain semver tags (vX.Y.Z): one proper version, no suffixes.
 # The app shares its models, settings and library with the original ACE Music because
 # the daemon's folders are fixed names under ~/.local/share and ~/.config, independent
 # of the product name.
