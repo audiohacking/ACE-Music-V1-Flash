@@ -851,6 +851,11 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
     if staged {
         arguments.push("--staged".into());
     }
+    if saved["client_only"].as_bool().unwrap_or(false) {
+        // Client-only: the engine must not load models — generation runs on the
+        // paired node, while audio operations (upload, stems) still work.
+        arguments.push("--no-models".into());
+    }
     let weak = Arc::downgrade(&app);
     let engine = Engine::spawn(&arguments, &chosen.environment, move |fact| {
         if let Some(app) = weak.upgrade() {
@@ -867,7 +872,14 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
     {
         let mut info = app.info.lock().unwrap();
         if info.as_object().is_some_and(|fields| fields.len() == 1) {
-            *info = hello["info"].clone();
+            let mut seeded = hello["info"].clone();
+            // Client-only readiness is the service's decision, not the engine's.
+            if let (Some(map), Some(field)) =
+                (seeded.as_object_mut(), info.get("readiness").and_then(Value::as_str))
+            {
+                map.insert("readiness".into(), json!(field));
+            }
+            *info = seeded;
         }
     }
     app.import()?;

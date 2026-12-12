@@ -210,6 +210,17 @@ class Executor:
         warm = None
         # Detect hardware alongside loading; slow system tools must not delay inference.
         Thread(target=self.report_hardware, daemon=True).start()
+        if self.args.no_models:
+            # Client-only mode: this service never loads models. Audio operations
+            # (upload decoding, stems, score) work without them; generation runs on
+            # the paired node, so warming here would only burn the machine for
+            # nothing.
+            self.info["readiness"] = "none"
+            self.publish(
+                dict(version=PROTOCOL, kind="capabilities", data=self.capabilities())
+            )
+            log.info("client-only mode: no models loaded")
+            return
         log.info("loading the models for the service")
         try:
             commands = (
@@ -802,6 +813,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commands", type=Path)
     parser.add_argument("--fixed-window", action="store_true")
+    parser.add_argument(
+        "--no-models",
+        action="store_true",
+        help="client-only mode: never load models; audio operations still work",
+    )
     args = parser.parse_args()
     # The service reads this protocol as UTF-8 on every platform, and its log keeps the
     # diagnostics of any script a caption or a model message can contain.

@@ -130,7 +130,9 @@ function showScoreActions() {
 // style, which needs no score. Running songs never block Generate: submitting while they
 // run adds another song to the queue, and the strip in the library shows what is running.
 function showGenerate() {
-  $("generate").disabled=!modelReady||Boolean(reference&&!reference.abc&&!reference.styleOnly);
+  // Client-only: generating here is off, but Generate routes to the paired node —
+  // the local model's readiness says nothing about that.
+  $("generate").disabled=(!modelReady&&!clientOnly)||Boolean(reference&&!reference.abc&&!reference.styleOnly);
   if($("generate").dataset.i18n!=="model.offline.button") {
     const busy=["queued","running","pausing"].includes(currentState);
     $("generate").textContent=busy?t("compose.add_queue"):t("compose.generate");
@@ -1332,7 +1334,7 @@ function showModelReadiness(info) {
   guidance.closest("label").hidden=guidance.disabled;
   $("wake-models").hidden=readiness!=="cold";
   $("model-readiness").textContent=modelReady?parts.join(t("list.separator")):
-    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling"})[readiness]||"model.warming.note");
+    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling",client:"model.client.note"})[readiness]||"model.warming.note");
   changeState(active?.status||"idle");
   if(info.busy) $("initialize-model").disabled=$("weight-bits").disabled=true;
   $("retake").disabled=!modelReady||!player.frontier;
@@ -2191,6 +2193,8 @@ async function loadClientMode(){
   }
   renderGenerateNodes();
   showClientStatus();
+  // The chip and the Generate button speak client-only as soon as the mode is known.
+  if(lastInfo) showModelReadiness(lastInfo);
 }
 function showClientStatus(){
   const note=$("client-mode-note");
