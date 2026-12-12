@@ -11,6 +11,16 @@ name: Ace-Music-Maker macOS release
 # The app shares its models, settings and library with the original ACE Music because
 # the daemon's folders are fixed names under ~/.local/share and ~/.config, independent
 # of the product name.
+#
+# Build caching: the finished .app is cached under a key that hashes every path the
+# build consumes, plus the compiler and the runner image. Note that GitHub scopes
+# caches saved by tag runs to that tag (observed: ref=refs/heads/refs/tags/<tag>),
+# so the cache mainly accelerates re-runs of the same tag — which is where the time
+# actually went: a run that failed at publish used to make every re-run pay a full
+# ~14-minute rebuild (8.6 of those minutes compiling tauri-cli from source). The
+# save step runs even when later steps fail, so a run that dies at publish leaves
+# the built bundle behind for its re-run. Bump the maker-app-v1 prefix to invalidate
+# every cached bundle after an intentional pipeline change.
 
 on:
   workflow_dispatch:
@@ -44,7 +54,30 @@ jobs:
         with:
           python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+
+      - name: Identify the app bundle build inputs
+        id: inputs
+        run: |
+          set -euo pipefail
+          # Every path the bundle build consumes: the Rust crates and lockfiles, the
+          # embedded web UI (src/web), the desktop shell (src/desktop), the embedded
+          # Python engine (acemusic), the packaging tool (src/tools) and the skill
+          # references. The compiler hash covers toolchain drift, the runner image
+          # covers OS-level changes, and the pinned Tauri version is in the key.
+          tree=$(git ls-tree -r HEAD -- Cargo.toml Cargo.lock .gitattributes src/crates src/desktop src/web src/tools acemusic pyproject.toml uv.lock skills | git hash-object --stdin)
+          compiler=$(rustc -vV | git hash-object --stdin)
+          echo "key=maker-app-v1-aarch64-tauri2.13.0-$ImageVersion-$compiler-$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the cached app bundle
+        id: app
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.inputs.outputs.key }}
+          path: cached
+
+      - name: Cache Rust dependencies
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             .
@@ -52,9 +85,11 @@ jobs:
           cache-bin: false
 
       - name: Build the daemon CLI
+        if: steps.app.outputs.cache-hit != 'true'
         run: cargo build --locked --release -p acemusic --target aarch64-apple-darwin
 
       - name: Restore the pinned desktop build tool
+        if: steps.app.outputs.cache-hit != 'true'
         id: tauri
         uses: actions/cache@v4
         with:
@@ -62,10 +97,11 @@ jobs:
           path: ~/.cargo/bin/cargo-tauri
 
       - name: Install the pinned Tauri CLI
-        if: steps.tauri.outputs.cache-hit != 'true'
+        if: steps.app.outputs.cache-hit != 'true' && steps.tauri.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "=2.13.0" --locked
 
       - name: Build the app and installer bundle
+        if: steps.app.outputs.cache-hit != 'true'
         run: >
           python src/tools/build_desktop.py
           --target aarch64-apple-darwin
@@ -73,11 +109,10 @@ jobs:
           --bundles dmg
 
       # Tauri cleans the intermediate .app once the DMG exists, so the app comes back
-      # out of the DMG it just shipped in. The h3-ws process, borrowed from
-      # audiohacking/h3-ws: ad-hoc signing with hardened runtime and entitlements, in
-      # order (libraries, executables, bundle), verified — this is what keeps
-      # Gatekeeper from calling the app "damaged".
-      - name: Sign the app and package the release DMG
+      # out of the DMG it just shipped in. It lands in cached/, which is also what the
+      # cache saves, so a re-run can skip both compiles.
+      - name: Recover the app bundle from the DMG
+        if: steps.app.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           tauri_dmg=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -type f | head -1)
@@ -87,17 +122,33 @@ jobs:
           if [ -z "$app_path" ]; then hdiutil detach "$mount" >/dev/null; echo "no .app inside the DMG"; exit 1; fi
           # Copy the app out while the volume is still mounted; detaching first would
           # leave ditto with a path that no longer resolves.
-          staging=$(mktemp -d)
-          ditto "$app_path" "$staging/$(basename "$app_path")"
+          mkdir -p cached
+          ditto "$app_path" "cached/$(basename "$app_path")"
           hdiutil detach "$mount" >/dev/null
+
+      # Deliberately placed before signing, and deliberately `always()`: a run that
+      # dies at publish still leaves the built (unsigned) bundle behind for its
+      # re-run. The hashFiles guard keeps a build that died before the bundle existed
+      # from saving anything, and the cache-hit gate keeps hit runs from re-saving.
+      - name: Save the app bundle to the cache
+        if: always() && steps.app.outputs.cache-hit != 'true' && hashFiles('cached/Ace-Music-Maker.app/Contents/MacOS/*') != ''
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.inputs.outputs.key }}
+          path: cached
+
+      - name: Sign the app and package the release DMG
+        run: |
+          set -euo pipefail
+          app_path=$(find cached -maxdepth 1 -name '*.app' -type d | head -1)
+          if [ -z "$app_path" ]; then echo "no .app in cached/ — restore or build must produce one"; exit 1; fi
           version=$(python3 -c "import json;print(json.load(open('src/desktop/src-tauri/tauri.conf.json'))['version'])")
           chmod +x build/macos/codesign.sh
-          ./build/macos/codesign.sh "$staging/$(basename "$app_path")"
-          ln -s /Applications "$staging/Applications"
+          ./build/macos/codesign.sh "$app_path"
+          ln -s /Applications cached/Applications
           mkdir -p dist
           dmg="dist/Ace-Music-Maker_${version}_aarch64.dmg"
-          hdiutil create -volname "Ace-Music-Maker" -srcfolder "$staging" -ov -format UDZO "$dmg"
-          rm -rf "$staging"
+          hdiutil create -volname "Ace-Music-Maker" -srcfolder cached -ov -format UDZO "$dmg"
           echo "DMG: $dmg"
 
       - name: Publish the release
