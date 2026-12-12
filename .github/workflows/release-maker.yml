@@ -104,7 +104,10 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$dmg"
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${flags[@]}" --generate-notes "$dmg"
+            # The macOS runners' bash is 3.2, where expanding an empty array under
+            # `set -u` is an error — the safe expansion is spelled out.
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              ${flags[@]+"${flags[@]}"} --generate-notes "$dmg"
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name,prerelease,assets \
             --jq '{name, prerelease, assets: [.assets[].name]}'

@@ -721,7 +721,7 @@ mod tests {
             ("Apple M2 Ultra", false, Basis::Estimate),
             ("Apple silicon", true, Basis::Estimate),
         ] {
-            let plan = for_apple(chip, 16 * GIB as u64);
+            let plan = for_apple(chip, 16 * GIB);
             assert_eq!((plan.staged, plan.basis), (staged, basis), "{chip}");
             assert_eq!(plan.runtime, Runtime::Mlx);
             assert!(!plan.low_vram && !plan.split_vocab && !plan.decoder_half);
@@ -733,20 +733,20 @@ mod tests {
     fn apple_takes_the_largest_precision_the_memory_fits() {
         // Measured on an M3 Ultra: bfloat16 costs about 8% of the time of 4 bits and the
         // memory of a 512 GiB machine holds it with room to spare.
-        let ultra = for_apple("Apple M3 Ultra", 512 * GIB as u64);
+        let ultra = for_apple("Apple M3 Ultra", 512 * GIB);
         assert_eq!(ultra.precision, Precision::Bf16);
         assert!(ultra.notes.iter().all(|note| !note.contains("fits")));
-        let max = for_apple("Apple M2 Max", 32 * GIB as u64);
+        let max = for_apple("Apple M2 Max", 32 * GIB);
         assert_eq!(max.precision, Precision::Bf16);
-        let tight = for_apple("Apple M2 Max", 24 * GIB as u64);
+        let tight = for_apple("Apple M2 Max", 24 * GIB);
         assert_eq!(tight.precision, Precision::Int8);
         assert!(tight.notes.iter().any(|note| note.contains("fits 8-bit but not bfloat16")));
-        let sixteen = for_apple("Apple M2", 16 * GIB as u64);
+        let sixteen = for_apple("Apple M2", 16 * GIB);
         assert_eq!(sixteen.precision, Precision::Int8);
-        let twelve = for_apple("Apple M2", 12 * GIB as u64);
+        let twelve = for_apple("Apple M2", 12 * GIB);
         assert_eq!(twelve.precision, Precision::Int4);
         assert!(twelve.notes.iter().any(|note| note.contains("fits 4-bit only")));
-        let eight = for_apple("Apple M1", 8 * GIB as u64);
+        let eight = for_apple("Apple M1", 8 * GIB);
         assert_eq!(eight.precision, Precision::Int4);
         // Small machines have always run 4 bits; they are not told about a downgrade.
         assert!(eight.notes.iter().all(|note| !note.contains("fits")));
