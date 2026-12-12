@@ -82,7 +82,10 @@ fn set_language(
 /// so rebuilding them for another language keeps the handlers in `on_menu_event`.
 fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Result<()> {
     let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", &labels["close"], true, None::<&str>)?;
+    // Quitting the client quits the service it started — all or nothing. The
+    // "close client, keep service running" exits are gone, so every path leads to
+    // the same owned-service stop.
+    let quit = MenuItem::with_id(app, "quit", &labels["quit"], true, None::<&str>)?;
     let reconnect = MenuItem::with_id(app, "reconnect", &labels["reconnect"], true, None::<&str>)?;
     let reveal = MenuItem::with_id(app, "reveal", &labels["reveal"], true, None::<&str>)?;
     let setup = MenuItem::with_id(app, "setup", &labels["setup"], true, None::<&str>)?;
@@ -115,7 +118,6 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
             &MenuItem::with_id(app, "show", &labels["show"], true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "leave", &labels["quit"], true, None::<&str>)?,
-            &MenuItem::with_id(app, "tray-quit", &labels["keep"], true, None::<&str>)?,
             &MenuItem::with_id(app, "tray-stop", &labels["stop"], true, None::<&str>)?,
         ],
     )?;
@@ -436,7 +438,9 @@ fn main() {
             }
             "show" => show_window(app),
             "leave" => leave(app),
-            "quit" | "tray-quit" => app.exit(0),
+            // Quitting goes through leave(): a service this client started is stopped
+            // with it, on every path.
+            "quit" | "tray-quit" => leave(app),
             "stop" | "tray-stop" => {
                 let app = app.clone();
                 let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());
@@ -455,6 +459,18 @@ fn main() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("Could not start ACE Music desktop");
+        .build(tauri::generate_context!())
+        .expect("Could not start ACE Music desktop")
+        .run(|app, event| {
+            // All or nothing: however the client exits, a service this client started
+            // does not outlive it. The normal paths stop it before exiting; this is
+            // the net for any path that did not, and it stays silent — a failure here
+            // has no UI left to show.
+            if let tauri::RunEvent::Exit = event {
+                let launcher = app.state::<Arc<Launcher>>().inner();
+                if launcher.owns_service() {
+                    let _ = launcher.stop();
+                }
+            }
+        });
 }
