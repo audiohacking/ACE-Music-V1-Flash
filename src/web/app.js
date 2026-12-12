@@ -1823,8 +1823,11 @@ let modelsPeer=null;
 let modelsSelected=new Set();
 let copyTimer=null;
 let remoteTimer=null;
+// Client-only mode: this Mac keeps the app and library; generation runs on the node.
+let clientOnly=false;
+let clientNode=null;
 
-const peerSource=(peer)=>`http://${peer.address}:${peer.port||23765}`;
+const peerSource=(peer)=>peer.source||`http://${peer.address}:${peer.port||23765}`;
 const gib=(bytes)=>bytes>=1024**3?`${Math.round(bytes/1024**3)} GiB`:bytes>=1024**2?`${Math.round(bytes/1024**2)} MiB`:`${bytes} B`;
 
 async function loadPeerTokens(){
@@ -1889,7 +1892,9 @@ function renderGenerateNodes(){
   select.replaceChildren();
   const local=document.createElement("option");
   local.value="local";
-  local.textContent=t("nearby.this_node");
+  // Client-only: generating here is off — the models live on the paired node.
+  local.textContent=clientOnly?t("compose.node_local_off"):t("nearby.this_node");
+  if(clientOnly) local.disabled=true;
   select.append(local);
   for(const peer of Object.values(peersById)){
     if(!peer.lan) continue;
@@ -1898,7 +1903,15 @@ function renderGenerateNodes(){
     option.textContent=peer.name||peer.id.slice(0,8);
     select.append(option);
   }
+  const clientValue=clientOnly&&clientNode?(clientNode.id||clientNode.source):"";
+  if(clientValue&&![...select.options].some((option)=>option.value===clientValue)){
+    const option=document.createElement("option");
+    option.value=clientValue;
+    option.textContent=clientNode.name||clientNode.source;
+    select.append(option);
+  }
   if([...select.options].some((option)=>option.value===chosen)) select.value=chosen;
+  else if(clientValue) select.value=clientValue;
 }
 
 function openPeerDialog(peer){
@@ -2062,8 +2075,10 @@ async function pollCopy(){
 }
 
 async function startRemote(values,node){
-  const peer=peersById[node];
-  const token=((peerTokens[node]||{}).token)||"";
+  // The configured client node routes like any peer; its token came with the setup.
+  const client=(clientNode&&(node===clientNode.id||node===clientNode.source))?clientNode:null;
+  const peer=peersById[node]||client;
+  const token=(peer&&peer.token)||(peerTokens[peer&&peer.id]||peerTokens[node]||{}).token||"";
   if(!peer||!peer.lan||!token){ error(t("peer.needs_pair")); return; }
   try{
     error("");
@@ -2159,6 +2174,42 @@ $("lan-manual-add").onclick=async()=>{
   loadManualPeers(); refreshNearby();
 };
 loadManualPeers();
+
+// Client-only mode: settings-backed; generation routes to the paired node and the
+// local option is off. Turning it off returns this Mac to local generation.
+async function loadClientMode(){
+  let client;
+  try{ client=await (await api("/api/client")).json(); }catch{ return; }
+  clientOnly=Boolean(client.only);
+  clientNode=client.node&&client.node.source?client.node:null;
+  if(clientNode){
+    try{
+      const url=new URL(clientNode.source);
+      clientNode.address=url.hostname;
+      clientNode.port=Number(url.port)||(url.protocol==="https:"?443:23765);
+    }catch{ clientNode.address=""; clientNode.port=23765; }
+  }
+  renderGenerateNodes();
+  showClientStatus();
+}
+function showClientStatus(){
+  const note=$("client-mode-note");
+  if(note){
+    note.textContent=clientOnly
+      ?t("settings.client_status_only",{name:(clientNode&&(clientNode.name||clientNode.source))||""})
+      :t("settings.client_status_local");
+  }
+  const exit=$("client-exit");
+  if(exit) exit.hidden=!clientOnly;
+}
+$("client-exit").onclick=async()=>{
+  try{
+    await api("/api/client",{only:false});
+    clientOnly=false; clientNode=null;
+    renderGenerateNodes(); showClientStatus();
+  }catch(failure){ error(failure.message); }
+};
+loadClientMode();
 
 // Init: pairing tokens, the first nearby sweep, and a remote run still in flight.
 loadPeerTokens();

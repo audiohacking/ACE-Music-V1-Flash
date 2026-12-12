@@ -191,12 +191,20 @@ impl App {
             fields.remove("max_batch");
             fields.remove("error");
         }
+        // Client-only mode is a settings fact the UI reads from here.
+        let saved = acemusic::settings::read();
+        info["client_only"] =
+            json!(saved.get("client_only").and_then(Value::as_bool).unwrap_or(false));
+        info["client_node"] = saved.get("client_node").cloned().unwrap_or(Value::Null);
         Ok(info)
     }
 
     fn require_ready(&self) -> Result<()> {
         if self.closing.load(Ordering::Acquire) {
             bail!("Service is shutting down");
+        }
+        if acemusic::settings::read()["client_only"].as_bool().unwrap_or(false) {
+            bail!("This Mac runs in client-only mode — generation runs on its paired node. Turn client-only off in Settings to generate here.");
         }
         if self.profiles.lock().unwrap().active() {
             bail!("A performance profile is running");
@@ -794,7 +802,11 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
         profiles: Mutex::new(profile::Profiles::open(out.join("profiles"))?),
         profile_thread: Mutex::new(None),
         engine: OnceLock::new(),
-        info: Mutex::new(json!({"readiness":"warming"})),
+        // A client-only Mac never loads models: readiness starts as "client", the
+        // startup wait exits immediately, and generation is gated to the paired node.
+        info: Mutex::new(json!({
+            "readiness": if saved["client_only"].as_bool().unwrap_or(false) { "client" } else { "warming" },
+        })),
         settings: Mutex::new(json!({"models":models,"audio":out})),
         admission: Mutex::new(()),
         assigned: AtomicBool::new(false),

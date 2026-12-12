@@ -335,7 +335,9 @@ function showModels() {
   notes.replaceChildren();
   // MLX loads the full-precision folder and always decodes with the draft model.
   const lm = mlx() ? Boolean(inspection?.precisions.includes('bf16')) : Boolean(inspection?.precisions.length);
-  const ready = Boolean(inspection?.complete) && (!mlx() || (lm && inspection.drafter));
+  // Client-only setup needs no local models: the paired node generates.
+  const ready = Boolean(clientChoice)
+    || (Boolean(inspection?.complete) && (!mlx() || (lm && inspection.drafter)));
   if (!inspection) {
     note(notes, t('models.none'));
   } else if (!inspection.exists) {
@@ -362,7 +364,9 @@ function showModels() {
     }
   }
   $('begin').disabled = !ready;
-  $('begin-hint').textContent = t(ready ? 'begin.hint.ready' : 'begin.hint.models');
+  $('begin-hint').textContent = clientChoice
+    ? t('begin.hint.client')
+    : ready ? t('begin.hint.ready') : t('begin.hint.models');
 }
 
 async function inspect() {
@@ -384,6 +388,7 @@ let peerSource = null;
 let peerToken = '';
 let peerSelected = new Set();
 let peerCopying = false;
+let clientChoice = null;   // client-only: this Mac keeps app and library, the node generates
 
 const peerTokenKey = (source) => `peer-token-${source}`;
 
@@ -431,6 +436,7 @@ function usePeer(source) {
   $('peer-models').hidden = true;
   $('peer-progress').hidden = true;
   $('peer-copy').disabled = true;
+  $('peer-client').disabled = !peerToken;
   $('peer-check').disabled = false;
   if (peerToken) peerCheck();
   else $('peer-token').focus();
@@ -446,6 +452,7 @@ async function peerCheck() {
     const catalog = await invoke('peer_catalog', { source: peerSource, token });
     renderPeerModels(catalog);
     rememberPeerToken(peerSource, token);
+    $('peer-client').disabled = false;
   } catch (error) {
     $('peer-progress').hidden = false;
     $('peer-status').textContent = localize(String(error.message ?? error));
@@ -493,6 +500,21 @@ $('peer-manual-go').onclick = () => {
 };
 $('peer-check').onclick = () => peerCheck().catch(() => {});
 $('peer-copy').onclick = () => peerCopyGo();
+// Client-only: this Mac keeps the app and library; generation runs on this node.
+$('peer-client').onclick = () => {
+  const token = $('peer-token').value.trim() || peerToken;
+  if (!peerSource || !token) return;
+  peerToken = token;
+  rememberPeerToken(peerSource, token);
+  clientChoice = {
+    source: peerSource,
+    name: (currentPeer && currentPeer.name) || peerSource,
+    id: (currentPeer && currentPeer.id) || '',
+    token,
+  };
+  $('peer-status').textContent = t('peer.client_chosen', { name: clientChoice.name });
+  showModels();
+};
 
 async function peerCopyGo() {
   if (!peerSource || peerSelected.size === 0) return;
@@ -732,7 +754,12 @@ $('begin').addEventListener('click', async () => {
   // folder commits the setup.
   try { await inspect(); } catch { /* keep the last known state */ }
   if ($('begin').disabled) return;
-  begin('apply_setup', { models: $('models').value.trim() || null, launch: launchChoices() });
+  // Client-only setup commits without a models folder; the node carries the choice.
+  begin('apply_setup', {
+    models: clientChoice ? null : $('models').value.trim() || null,
+    launch: launchChoices(),
+    client: clientChoice,
+  });
 });
 $('retry').addEventListener('click', () => begin('begin_setup'));
 $('change').addEventListener('click', () => showWizard().catch((error) => showError(String(error))));

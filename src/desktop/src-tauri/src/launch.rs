@@ -295,7 +295,7 @@ fn default_models_folder() -> String {
 pub use acemusic::settings::checked_launch;
 
 /// Save what the setup page chose and mark setup as done.
-pub fn save_setup(models: Option<&str>, launch: &Value) -> Result<()> {
+pub fn save_setup(models: Option<&str>, launch: &Value, client: Option<&Value>) -> Result<()> {
     let mut values = serde_json::json!({"launch": checked_launch(launch)?, "onboarded": true});
     if let Some(folder) = models.filter(|text| !text.trim().is_empty()) {
         let folder = std::path::absolute(folder.trim())?;
@@ -303,6 +303,22 @@ pub fn save_setup(models: Option<&str>, launch: &Value) -> Result<()> {
             bail!("No folder at {}", folder.display());
         }
         values["models"] = folder.to_string_lossy().into_owned().into();
+    }
+    // Client-only mode: the app and library stay on this Mac; models and generation
+    // live on the paired node. The token travels with the node, because the main app
+    // needs it to reach the node and setup is where pairing happened.
+    if let Some(node) = client {
+        let source = node.get("source").and_then(Value::as_str).unwrap_or("").trim();
+        if source.is_empty() {
+            bail!("Client-only mode needs the node's address");
+        }
+        values["client_only"] = serde_json::json!(true);
+        values["client_node"] = serde_json::json!({
+            "source": source,
+            "name": node.get("name").and_then(Value::as_str).unwrap_or(""),
+            "id": node.get("id").and_then(Value::as_str).unwrap_or(""),
+            "token": node.get("token").and_then(Value::as_str).unwrap_or(""),
+        });
     }
     Ok(acemusic::settings::merge(&values)?)
 }

@@ -654,6 +654,44 @@ fn dispatch(
             .get("manual_peers")
             .cloned()
             .unwrap_or_else(|| json!([])),
+        // Client-only mode: this Mac keeps the app and library; generation runs on
+        // the paired node. The toggle takes effect for generation immediately; the
+        // startup readiness follows at the next service start.
+        ("GET", "/api/client") => {
+            let saved = acemusic::settings::read();
+            json!({
+                "only": saved.get("client_only").and_then(Value::as_bool).unwrap_or(false),
+                "node": saved.get("client_node").cloned().unwrap_or(Value::Null),
+            })
+        }
+        ("POST", "/api/client") => {
+            let only = data
+                .get("only")
+                .and_then(Value::as_bool)
+                .context("only must be true or false")?;
+            let mut values = json!({"client_only": only});
+            if only {
+                let node = data.get("node").cloned().unwrap_or(Value::Null);
+                let source = node.get("source").and_then(Value::as_str).unwrap_or("").trim();
+                if source.is_empty() {
+                    bail!("client-only mode needs a node — its address is required");
+                }
+                if !(source.starts_with("http://") || source.starts_with("https://")) {
+                    bail!("the node address must be an http address");
+                }
+                values["client_node"] = json!({
+                    "source": source,
+                    "name": node.get("name").and_then(Value::as_str).unwrap_or(""),
+                    "id": node.get("id").and_then(Value::as_str).unwrap_or(""),
+                    "token": node.get("token").and_then(Value::as_str).unwrap_or(""),
+                });
+            }
+            acemusic::settings::merge(&values)?;
+            json!({
+                "only": only,
+                "node": values.get("client_node").cloned().unwrap_or(Value::Null),
+            })
+        }
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
             if app.profiles.lock().unwrap().active() {

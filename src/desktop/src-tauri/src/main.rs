@@ -263,9 +263,11 @@ fn apply_setup(
     state: tauri::State<'_, Arc<Launcher>>,
     models: Option<String>,
     launch: serde_json::Value,
+    client: Option<serde_json::Value>,
 ) -> Result<(), String> {
     require_launcher(&window)?;
-    launch::save_setup(models.as_deref(), &launch).map_err(|error| format!("{error:#}"))?;
+    launch::save_setup(models.as_deref(), &launch, client.as_ref())
+        .map_err(|error| format!("{error:#}"))?;
     state.restart();
     Ok(())
 }

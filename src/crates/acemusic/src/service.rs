@@ -359,6 +359,8 @@ impl Service {
                         self.call("POST", "/api/model/wake", Some(&json!({})))?;
                     }
                     Some("profiling") => bail!("A performance profile is running"),
+                    // A client-only service never loads models; startup is complete.
+                    Some("client") => return Ok(()),
                     Some("ready") => {
                         self.check_launch_options(options)?;
                         return Ok(());
