@@ -298,7 +298,7 @@ pub fn hostname() -> String {
     }
     #[cfg(windows)]
     {
-        if let Ok(name) = std::env::var("COMPUTERNAME").filter(|name| !name.is_empty()) {
+        if let Ok(name) = std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty()) {
             return name;
         }
     }
@@ -434,10 +434,8 @@ fn subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
                 let sin = addr as *const libc::sockaddr_in;
                 let mask_sin = mask as *const libc::sockaddr_in;
                 let ip = Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr));
-                // BSD keeps a netmask in sin_addr; Linux has a sin_mask field.
-                #[cfg(target_os = "linux")]
-                let mask_raw = (*mask_sin).sin_mask.s_addr;
-                #[cfg(not(target_os = "linux"))]
+                // The netmask arrives as its own sockaddr_in whose sin_addr holds the
+                // mask — the same layout on Linux and on the BSDs.
                 let mask_raw = (*mask_sin).sin_addr.s_addr;
                 let netmask = Ipv4Addr::from(u32::from_be(mask_raw));
                 // The loopback test below also drops the loopback interface.
