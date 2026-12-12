@@ -1103,7 +1103,9 @@ $("form").addEventListener("submit",(e)=>{
 });
 // Start a new song from the form; `extra` replaces form values (a cover passes its score).
 async function startSong(extra={}) {
-  if(!modelReady) return;
+  // Remote generation runs on a peer's engine — the local model's readiness is irrelevant.
+  const node=$("generate-node")?.value||"local";
+  if(node==="local"&&!modelReady) return;
   const form=$("form");
   // Cap long requests before the browser checks the rest of the form.
   for (const field of [form.elements.duration, form.elements.max_duration]) {
@@ -1119,6 +1121,7 @@ async function startSong(extra={}) {
     values.workspace=workspace;
     values.streaming=form.elements.streaming.checked;
     Object.assign(values,extra);
+    if(node!=="local"){ await startRemote(values,node); return; }
     $("generate").disabled=true;
     // A streamed song starts playing by itself when its first audio arrives; the audio
     // output has to be started here, inside the click.
@@ -1808,6 +1811,301 @@ if (new URLSearchParams(location.search).get("client")==="desktop") {
   };
 }
 $("settings-close").onclick=()=>$("settings-dialog").close();
+
+// ── LAN: nearby nodes, pairing, model copying, remote generation ─────────────
+// Discovery is passive: the strip lists what the presence beacon hears. Every action
+// (copying models, generating on a peer) is user-initiated and token-authenticated;
+// seeing a peer grants nothing by itself.
+let peersById={};
+let peerTokens={};
+let currentPeer=null;
+let modelsPeer=null;
+let modelsSelected=new Set();
+let copyTimer=null;
+let remoteTimer=null;
+
+const peerSource=(peer)=>`http://${peer.address}:${peer.port||23765}`;
+const gib=(bytes)=>bytes>=1024**3?`${Math.round(bytes/1024**3)} GiB`:bytes>=1024**2?`${Math.round(bytes/1024**2)} MiB`:`${bytes} B`;
+
+async function loadPeerTokens(){
+  try{ peerTokens=(await (await api("/api/peers")).json())||{}; }catch{ peerTokens={}; }
+}
+
+function nearbyChip(peer){
+  const chip=document.createElement("button");
+  chip.type="button";
+  chip.className="nearby-chip";
+  chip.append(document.createTextNode(peer.name||peer.id.slice(0,8)));
+  const facts=[];
+  if(peer.mem_gib) facts.push(`${peer.mem_gib} GiB`);
+  if(peer.lan) facts.push("LAN");
+  if(facts.length){
+    const small=document.createElement("small");
+    small.textContent=facts.join(" · ");
+    chip.append(small);
+  }
+  chip.onclick=()=>openPeerDialog(peer);
+  return chip;
+}
+
+async function refreshNearby(){
+  let info;
+  try{ info=await (await api("/api/nearby")).json(); }catch{ return; }
+  const strip=$("nearby");
+  strip.hidden=!info.enabled;
+  if(!info.enabled) return;
+  peersById={};
+  for(const peer of info.peers||[]) peersById[peer.id]=peer;
+  const chips=$("nearby-chips");
+  chips.replaceChildren();
+  if(info.node){
+    const self=document.createElement("span");
+    self.className="nearby-chip self";
+    self.textContent=info.node.name||t("nearby.this_node");
+    chips.append(self);
+  }
+  const peers=info.peers||[];
+  if(!peers.length){
+    const none=document.createElement("span");
+    none.textContent=t("nearby.none");
+    chips.append(none);
+  }
+  for(const peer of peers) chips.append(nearbyChip(peer));
+  renderGenerateNodes();
+}
+
+function renderGenerateNodes(){
+  const select=$("generate-node");
+  const chosen=select.value;
+  select.replaceChildren();
+  const local=document.createElement("option");
+  local.value="local";
+  local.textContent=t("nearby.this_node");
+  select.append(local);
+  for(const peer of Object.values(peersById)){
+    if(!peer.lan) continue;
+    const option=document.createElement("option");
+    option.value=peer.id;
+    option.textContent=peer.name||peer.id.slice(0,8);
+    select.append(option);
+  }
+  if([...select.options].some((option)=>option.value===chosen)) select.value=chosen;
+}
+
+function openPeerDialog(peer){
+  currentPeer=peer;
+  $("peer-summary").textContent=peer.name||peer.id;
+  $("peer-address").textContent=peer.address||"—";
+  $("peer-port").textContent=peer.port?String(peer.port):"—";
+  $("peer-memory").textContent=peer.mem_gib?`${peer.mem_gib} GiB`:"—";
+  $("peer-version").textContent=peer.ver||"—";
+  $("peer-lan-note").hidden=Boolean(peer.lan);
+  $("peer-note").hidden=true;
+  const paired=Boolean(peerTokens[peer.id]&&peerTokens[peer.id].token);
+  $("peer-paired").hidden=!paired;
+  $("peer-token").value="";
+  const ready=Boolean(peer.lan&&paired);
+  $("peer-models").disabled=!ready;
+  $("peer-generate").disabled=!ready;
+  $("peer-models").title=ready?"":(peer.lan?t("peer.needs_pair"):t("peer.lan_off"));
+  $("peer-generate").title=$("peer-models").title;
+  $("peer-dialog").showModal();
+}
+
+$("peer-close").onclick=()=>$("peer-dialog").close();
+$("peer-pair-save").onclick=async()=>{
+  if(!currentPeer) return;
+  const token=$("peer-token").value.trim();
+  if(!token) return;
+  try{
+    await api("/api/peers",{id:currentPeer.id,token,name:currentPeer.name||""});
+    await loadPeerTokens();
+    $("peer-paired").hidden=false;
+    $("peer-token").value="";
+    $("peer-models").disabled=!currentPeer.lan;
+    $("peer-generate").disabled=!currentPeer.lan;
+    $("peer-models").title="";
+    $("peer-generate").title="";
+  }catch(failure){
+    $("peer-note").hidden=false;
+    $("peer-note").textContent=serverText(failure.message);
+  }
+};
+$("peer-models").onclick=()=>{ if(currentPeer) openModelsDialog(currentPeer); };
+$("peer-generate").onclick=()=>{
+  if(!currentPeer) return;
+  $("peer-dialog").close();
+  $("generate-node").value=currentPeer.id;
+  $("compose-pane").scrollIntoView({behavior:"smooth",block:"start"});
+  startSong().catch((failure)=>error(failure.message));
+};
+
+function openModelsDialog(peer){
+  modelsPeer=peer;
+  modelsSelected=new Set();
+  $("models-summary").textContent=peer.name||peer.address||"";
+  $("models-progress").hidden=true;
+  $("models-copy").disabled=true;
+  const list=$("models-list");
+  list.replaceChildren();
+  const loading=document.createElement("p");
+  loading.className="hint";
+  loading.textContent=t("models.loading");
+  list.append(loading);
+  $("models-dialog").showModal();
+  api("/api/models/peer",{source:peerSource(peer),token:(peerTokens[peer.id]||{}).token||""})
+    .then((response)=>response.json())
+    .then(renderModelsCatalog)
+    .catch((failure)=>{
+      list.replaceChildren();
+      const note=document.createElement("p");
+      note.className="hint";
+      note.textContent=serverText(failure.message);
+      list.append(note);
+    });
+}
+
+function renderModelsCatalog(catalog){
+  const list=$("models-list");
+  list.replaceChildren();
+  modelsSelected=new Set();
+  $("models-copy").disabled=true;
+  const roots=catalog.roots||[];
+  if(!roots.length){
+    const empty=document.createElement("p");
+    empty.className="hint";
+    empty.textContent=t("models.empty");
+    list.append(empty);
+    return;
+  }
+  for(const root of roots){
+    const heading=document.createElement("h4");
+    heading.textContent=root.kind==="hf"?"Hugging Face":root.kind==="models"?"ACE Music":root.path;
+    list.append(heading);
+    for(const item of root.items||[]){
+      const row=document.createElement("label");
+      row.className="models-item";
+      const box=document.createElement("input");
+      box.type="checkbox";
+      box.onchange=()=>{
+        if(box.checked) modelsSelected.add(item); else modelsSelected.delete(item);
+        $("models-copy").disabled=modelsSelected.size===0||copyTimer!==null;
+      };
+      const name=document.createElement("span");
+      name.textContent=item.name;
+      const meta=document.createElement("small");
+      meta.textContent=`${t("models.file_count",{files:(item.files||[]).length})} · ${gib(item.bytes||0)}`;
+      row.append(box,name,meta);
+      list.append(row);
+    }
+  }
+}
+
+$("models-close").onclick=()=>$("models-dialog").close();
+$("models-copy").onclick=async()=>{
+  if(!modelsPeer||modelsSelected.size===0) return;
+  const items=[...modelsSelected];
+  try{
+    await api("/api/models/copy",{source:peerSource(modelsPeer),token:(peerTokens[modelsPeer.id]||{}).token||"",items});
+    $("models-copy").disabled=true;
+    $("models-progress").hidden=false;
+    if(copyTimer) clearInterval(copyTimer);
+    copyTimer=setInterval(pollCopy,1500);
+    pollCopy();
+  }catch(failure){ $("models-summary").textContent=serverText(failure.message); }
+};
+
+async function pollCopy(){
+  let state;
+  try{ state=await (await api("/api/models/copy")).json(); }catch{ return; }
+  const ratio=state.total_bytes?Math.min(1,state.done_bytes/state.total_bytes):0;
+  $("models-bar-fill").style.width=`${Math.round(ratio*100)}%`;
+  const errors=(state.errors||[]).length;
+  $("models-progress-text").textContent=state.running
+    ?`${t("models.copying")} ${state.done_files}/${state.total_files}${state.current?` — ${state.current}`:""}`
+    :`${t("models.done",{files:state.done_files})}${errors?` · ${t("models.failed_count",{errors})}`:""}`;
+  if(!state.running){
+    clearInterval(copyTimer);
+    copyTimer=null;
+    modelsSelected=new Set();
+    for(const box of $("models-list").querySelectorAll("input[type=checkbox]")) box.checked=false;
+    $("models-copy").disabled=true;
+  }
+}
+
+async function startRemote(values,node){
+  const peer=peersById[node];
+  const token=((peerTokens[node]||{}).token)||"";
+  if(!peer||!peer.lan||!token){ error(t("peer.needs_pair")); return; }
+  try{
+    error("");
+    $("generate").disabled=true;
+    $("remote-status").hidden=false;
+    $("remote-status").textContent=t("remote.phase.submitting");
+    await api("/api/remote/generate",{source:peerSource(peer),token,...values});
+    pollRemote();
+  }catch(failure){
+    error(failure.message);
+    $("generate").disabled=false;
+    $("remote-status").hidden=true;
+  }
+}
+
+function pollRemote(){
+  if(remoteTimer) clearInterval(remoteTimer);
+  const tick=async()=>{
+    let state;
+    try{ state=await (await api("/api/remote/generate")).json(); }catch{ return; }
+    const phase=state.phase||"";
+    const label=phase==="done"?t("remote.phase.done"):phase==="failed"?t("remote.phase.failed"):(t(`remote.phase.${phase}`)||phase);
+    $("remote-status").hidden=false;
+    $("remote-status").textContent=state.error?`${label} — ${state.error}`:label;
+    if(!state.running){
+      clearInterval(remoteTimer);
+      remoteTimer=null;
+      $("generate").disabled=false;
+      if(state.phase==="done") loadHistory();
+    }
+  };
+  remoteTimer=setInterval(tick,2000);
+  tick();
+}
+
+// The LAN listener changes the bind address at startup, so toggling it restarts the
+// service — the same wait-and-reload flow the directories save uses.
+api("/api/lan").then((response)=>response.json()).then((lan)=>{
+  $("lan-listen").checked=Boolean(lan.listen);
+  if(lan.token){ $("lan-token").value=lan.token; $("lan-token-row").hidden=false; }
+  $("lan-settings").hidden=false;
+}).catch(()=>{});
+$("lan-listen").onchange=async(event)=>{
+  try{
+    const reply=await (await api("/api/lan",{listen:event.target.checked})).json();
+    if(reply.token){ $("lan-token").value=reply.token; $("lan-token-row").hidden=false; }
+    if(reply.restarting){
+      $("directories-note").textContent=t("settings.restarting");
+      const wait=setInterval(async()=>{
+        const answer=await fetch("/api/lan").catch(()=>null);
+        if(answer&&answer.ok){ clearInterval(wait); window.location.reload(); }
+      },1500);
+    }
+  }catch(failure){
+    event.target.checked=!event.target.checked;
+    $("directories-note").textContent=serverText(failure.message);
+  }
+};
+$("lan-token-copy").onclick=async()=>{
+  await navigator.clipboard.writeText($("lan-token").value);
+  flash($("lan-token-copy"),"settings.lan_copied");
+};
+
+// Init: pairing tokens, the first nearby sweep, and a remote run still in flight.
+loadPeerTokens();
+refreshNearby();
+setInterval(refreshNearby,5000);
+api("/api/remote/generate").then((response)=>response.json()).then((state)=>{
+  if(state.running){ $("remote-status").hidden=false; pollRemote(); }
+}).catch(()=>{});
 api("/api/settings").then((response)=>response.json()).then((directories)=>{
   $("models-directory").value=directories.models;
   $("audio-directory").value=directories.audio;

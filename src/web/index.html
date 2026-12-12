@@ -57,6 +57,10 @@
       <select id="language" aria-label="Language" data-i18n-attr="aria-label:meta.language"></select>
     </div>
   </header>
+  <div id="nearby" class="nearby" role="status" hidden>
+    <span class="nearby-label" data-i18n="nearby.title">附近</span>
+    <div id="nearby-chips" class="nearby-chips"></div>
+  </div>
   <main class="shell">
     <section class="compose" id="compose-pane" aria-labelledby="compose-title">
       <div class="section-head"><h1 id="compose-title" data-i18n="compose.title">生成</h1><div class="head-tools">
@@ -139,6 +143,9 @@
             <label><span data-i18n="compose.seed">Seed（-1 为随机）</span><input name="seed" type="number" min="-1" value="-1"></label>
             <label><span data-i18n="compose.concurrency">并发</span><input name="concurrency" type="number" min="1" max="4" step="1" value="1"></label>
           </div>
+          <label><span data-i18n="compose.generate_node">生成位置</span>
+            <select id="generate-node"><option value="local" data-i18n="nearby.this_node">本机</option></select>
+          </label>
         </fieldset>
         <div class="actions">
           <button class="primary" type="submit" id="generate" disabled data-i18n="compose.generate">生成</button>
@@ -151,6 +158,7 @@
           <button id="stop" class="icon" type="button" disabled data-i18n-attr="title:compose.stop;aria-label:compose.stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6"/></svg></button>
         </div>
         <p id="notice" role="status"></p>
+        <p id="remote-status" class="hint" role="status" hidden></p>
       </form>
     </section>
 
@@ -331,6 +339,15 @@
         <h3 data-i18n="settings.desktop">桌面端</h3>
         <label class="choice"><input type="checkbox" id="close-to-tray"><span><span data-i18n="settings.close_to_tray">关闭时最小化到托盘</span><small data-i18n="settings.close_to_tray.hint">关闭窗口后程序和服务继续在后台运行，点托盘图标重新打开。</small></span></label>
       </section>
+      <section id="lan-settings" hidden>
+        <h3 data-i18n="settings.lan">局域网</h3>
+        <label class="choice"><input type="checkbox" id="lan-listen"><span><span data-i18n="settings.lan_listen">允许局域网内其他 ACE Music 节点使用本机的模型与生成能力</span><small data-i18n="settings.lan_hint">其他节点用下面的令牌配对。macOS 会询问一次本地网络权限。</small></span></label>
+        <div id="lan-token-row" hidden>
+          <label><span data-i18n="peer.token_label">配对令牌</span>
+            <input dir="ltr" id="lan-token" type="text" readonly spellcheck="false"></label>
+          <button type="button" id="lan-token-copy" class="quiet" data-i18n="settings.lan_copy">复制令牌</button>
+        </div>
+      </section>
       <section id="directories" hidden>
         <h3 data-i18n="settings.directories">文件夹</h3>
         <label><span data-i18n="settings.models">模型权重目录</span><input dir="ltr" id="models-directory" type="text" spellcheck="false" autocomplete="off"></label>
@@ -351,6 +368,53 @@
     <div class="settings-foot">
       <p id="directories-note" class="hint" role="status" data-i18n="settings.hint">模型目录下应有 lm、drafter、dit、decoder 四个文件夹</p>
       <button type="button" id="save-directories" class="primary" data-i18n="settings.save">保存并重启服务</button>
+    </div>
+  </dialog>
+  <dialog id="peer-dialog" aria-labelledby="peer-title">
+    <div class="section-head">
+      <h2 id="peer-title" tabindex="-1" data-i18n="peer.title">节点</h2>
+      <button type="button" id="peer-close" class="quiet glyph" aria-label="关闭" data-i18n-attr="aria-label:cover.setup.close">×</button>
+    </div>
+    <div class="peer-body">
+      <p id="peer-summary" class="hint"></p>
+      <dl class="peer-facts">
+        <div><dt data-i18n="peer.address">地址</dt><dd id="peer-address"></dd></div>
+        <div><dt data-i18n="peer.port">端口</dt><dd id="peer-port"></dd></div>
+        <div><dt data-i18n="peer.memory">内存</dt><dd id="peer-memory"></dd></div>
+        <div><dt data-i18n="peer.version">版本</dt><dd id="peer-version"></dd></div>
+      </dl>
+      <p id="peer-lan-note" class="hint" hidden data-i18n="peer.lan_off">该节点未开启局域网访问：在它的 设置 → 局域网 中开启。</p>
+      <div id="peer-pair">
+        <label><span data-i18n="peer.token_label">配对令牌</span>
+          <input dir="ltr" id="peer-token" type="password" spellcheck="false" autocomplete="off" data-i18n-attr="placeholder:peer.token_placeholder"></label>
+        <div class="peer-pair-row">
+          <button type="button" id="peer-pair-save" class="quiet" data-i18n="peer.token_save">保存令牌</button>
+          <span id="peer-paired" class="hint" hidden data-i18n="peer.paired">已配对</span>
+        </div>
+      </div>
+      <p id="peer-note" class="hint" role="status" hidden></p>
+      <div class="peer-actions">
+        <button type="button" id="peer-models" disabled data-i18n="peer.browse_models">浏览模型…</button>
+        <button type="button" id="peer-generate" disabled data-i18n="peer.generate_here">在此节点生成</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="models-dialog" aria-labelledby="models-title">
+    <div class="section-head">
+      <h2 id="models-title" tabindex="-1" data-i18n="models.title">节点模型</h2>
+      <button type="button" id="models-close" class="quiet glyph" aria-label="关闭" data-i18n-attr="aria-label:cover.setup.close">×</button>
+    </div>
+    <div class="peer-body">
+      <p id="models-summary" class="hint"></p>
+      <p class="hint" data-i18n="models.select_hint">选择要复制的内容 — 传输后会按哈希校验。</p>
+      <div id="models-list" class="models-list"></div>
+      <div id="models-progress" hidden>
+        <div class="models-bar"><div id="models-bar-fill"></div></div>
+        <p id="models-progress-text" class="hint" role="status"></p>
+      </div>
+    </div>
+    <div class="settings-foot">
+      <button type="button" id="models-copy" class="primary" disabled data-i18n="models.copy_selected">复制所选</button>
     </div>
   </dialog>
   <dialog id="stopped-dialog" aria-labelledby="stopped-title">
