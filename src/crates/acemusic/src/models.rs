@@ -556,10 +556,14 @@ fn copy_one(
         .call()
         .map_err(|error| format!("{label}/{}: {error}", file.path))?;
     if response.status() != 200 {
+        // The peer's own words travel back with the status: a refusal or a 404
+        // says more than the number alone.
+        let status = response.status();
+        let text = response.into_body().read_to_string().unwrap_or_default();
+        let snippet: String = text.chars().take(200).collect();
         return Err(format!(
-            "{label}/{}: the peer answered {}",
-            file.path,
-            response.status()
+            "{label}/{}: the peer answered {status} — {snippet}",
+            file.path
         ));
     }
     progress().lock().unwrap().current = format!("{label}/{}", file.path);

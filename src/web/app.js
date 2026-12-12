@@ -2021,6 +2021,7 @@ $("models-copy").onclick=async()=>{
     await api("/api/models/copy",{source:peerSource(modelsPeer),token:(peerTokens[modelsPeer.id]||{}).token||"",items});
     $("models-copy").disabled=true;
     $("models-progress").hidden=false;
+    $("models-errors").replaceChildren();
     if(copyTimer) clearInterval(copyTimer);
     copyTimer=setInterval(pollCopy,1500);
     pollCopy();
@@ -2042,6 +2043,21 @@ async function pollCopy(){
     modelsSelected=new Set();
     for(const box of $("models-list").querySelectorAll("input[type=checkbox]")) box.checked=false;
     $("models-copy").disabled=true;
+    // The reasons, not just the count: a failed copy is only fixable when you can
+    // read why.
+    const box=$("models-errors");
+    box.replaceChildren();
+    for(const message of (state.errors||[]).slice(0,10)){
+      const li=document.createElement("li");
+      li.textContent=message;
+      box.append(li);
+    }
+    const rest=(state.errors||[]).length-10;
+    if(rest>0){
+      const li=document.createElement("li");
+      li.textContent=t("models.more_errors",{count:rest});
+      box.append(li);
+    }
   }
 }
 

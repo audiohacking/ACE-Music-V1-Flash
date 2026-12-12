@@ -496,6 +496,7 @@ async function peerCopyGo() {
   const path = $('models').value.trim();
   $('peer-copy').disabled = true;
   $('peer-progress').hidden = false;
+  $('peer-errors').replaceChildren();
   peerCopying = true;
   try {
     await invoke('peer_copy', { source: peerSource, token: peerToken, items: [...peerSelected], path });
@@ -521,6 +522,15 @@ function followPeerCopy() {
         : t('peer.copied', { files: state.done_files });
     if (state.running) { setTimeout(tick, 1500); return; }
     peerCopying = false;
+    // The reasons, not just the count: a failed copy is only fixable when you can
+    // read why.
+    const list = $('peer-errors');
+    list.replaceChildren();
+    for (const message of (state.errors || []).slice(0, 10)) {
+      list.append(element('li', '', message));
+    }
+    const rest = (state.errors || []).length - 10;
+    if (rest > 0) list.append(element('li', '', t('peer.more_errors', { count: rest })));
     // The download offer re-checks what is installed: a finished copy leaves
     // nothing to download, and the page says so.
     askOffer();
