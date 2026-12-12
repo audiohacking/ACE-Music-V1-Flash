@@ -46,8 +46,11 @@ function go(step) {
   $(`page-${step}`).querySelector('.body').scrollTop = 0;
   if (step === 'models') {
     // The models page offers the local copy first: discovery is part of setup.
+    // Entering the page also re-checks the folder, so facts are never stale —
+    // however they changed (copy, download, manual placement).
     $('peer-card').hidden = false;
     peerScan();
+    inspect().catch(() => {});
   }
 }
 
@@ -538,9 +541,10 @@ function followPeerCopy() {
     }
     const rest = (state.errors || []).length - 10;
     if (rest > 0) list.append(element('li', '', t('peer.more_errors', { count: rest })));
-    // The download offer re-checks what is installed: a finished copy leaves
-    // nothing to download, and the page says so.
-    askOffer();
+    // The folder changed: re-inspect it exactly the way a finished download does,
+    // so the page reflects what is now there and Start unlocks when the files are
+    // in. A finished copy leaves nothing to download, and the offer says so.
+    await inspect().catch(() => askOffer());
   };
   tick();
 }
@@ -722,8 +726,14 @@ $('browse').addEventListener('click', async () => {
     await inspect();
   }
 });
-$('begin').addEventListener('click', () =>
-  begin('apply_setup', { models: $('models').value.trim() || null, launch: launchChoices() }));
+$('begin').addEventListener('click', async () => {
+  // The folder may have changed since the last look — never start on stale facts.
+  // The re-inspection re-enables or disables the button; only a still-ready
+  // folder commits the setup.
+  try { await inspect(); } catch { /* keep the last known state */ }
+  if ($('begin').disabled) return;
+  begin('apply_setup', { models: $('models').value.trim() || null, launch: launchChoices() });
+});
 $('retry').addEventListener('click', () => begin('begin_setup'));
 $('change').addEventListener('click', () => showWizard().catch((error) => showError(String(error))));
 
