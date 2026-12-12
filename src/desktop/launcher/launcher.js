@@ -479,9 +479,14 @@ function renderPeerModels(catalog) {
   $('peer-copy').disabled = peerSelected.size === 0;
 }
 
+$('peer-rescan').onclick = () => peerScan();
 $('peer-manual-go').onclick = () => {
-  const value = $('peer-manual').value.trim().replace(/\/+$/, '');
-  if (/^https?:\/\/\S+/.test(value)) usePeer(value);
+  const raw = $('peer-manual').value.trim().replace(/\/+$/, '');
+  if (!raw) return;
+  // A hostname is enough: the scheme and the service's default port are implied.
+  const withScheme = /^https?:\/\//.test(raw) ? raw : `http://${raw}`;
+  const value = /^https?:\/\/[^/:]+:\d+/.test(withScheme) ? withScheme : `${withScheme}:23765`;
+  if (/^https?:\/\/[A-Za-z0-9.\-]+:\d+$/.test(value)) usePeer(value);
 };
 $('peer-check').onclick = () => peerCheck().catch(() => {});
 $('peer-copy').onclick = () => peerCopyGo();

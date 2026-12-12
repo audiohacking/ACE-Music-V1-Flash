@@ -347,6 +347,15 @@
             <input dir="ltr" id="lan-token" type="text" readonly spellcheck="false"></label>
           <button type="button" id="lan-token-copy" class="quiet" data-i18n="settings.lan_copy">复制令牌</button>
         </div>
+        <p class="hint" data-i18n="settings.lan_pair_hint">发现会自动找到节点。令牌无法被发现 — 从对方的 设置 → 局域网 复制，并粘贴到该节点，每个节点一次。</p>
+        <div id="lan-manual">
+          <h4 data-i18n="settings.lan_manual">按地址添加节点</h4>
+          <div id="lan-manual-list"></div>
+          <div class="fields">
+            <label><span data-i18n="settings.lan_manual_address">地址</span><input dir="ltr" id="lan-manual-address" type="text" spellcheck="false" autocomplete="off" data-i18n-attr="placeholder:settings.lan_manual_ph"></label>
+            <button type="button" id="lan-manual-add" class="quiet" data-i18n="settings.lan_manual_add">添加</button>
+          </div>
+        </div>
       </section>
       <section id="directories" hidden>
         <h3 data-i18n="settings.directories">文件夹</h3>

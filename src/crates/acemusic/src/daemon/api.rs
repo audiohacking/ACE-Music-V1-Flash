@@ -169,14 +169,17 @@ async fn handler(
         .expect("request semaphore stays open");
     let (parts, body) = request.into_parts();
     // A request from elsewhere on the network must carry the node's token; the
-    // machine's own clients on loopback never do. Fail closed with no token set.
+    // machine's own clients on loopback never do, and the identity probe is the open
+    // door discovery knocks on — it names the node and shares nothing else. Fail
+    // closed with no token set.
+    let identity = parts.uri.path() == "/api/identity";
     let presented = parts
         .headers
         .get("x-acemusic-token")
         .and_then(|value| value.to_str().ok());
     let saved = acemusic::settings::read();
     let expected = saved.get("lan_token").and_then(Value::as_str);
-    if !acemusic::lan::authorized(addr.ip().is_loopback(), presented, expected) {
+    if !identity && !acemusic::lan::authorized(addr.ip().is_loopback(), presented, expected) {
         return (
             StatusCode::FORBIDDEN,
             "This service does not accept local-network requests without its token",
@@ -410,17 +413,37 @@ fn dispatch(
             .unwrap()
             .stop(data["id"].as_str().context("Missing profile ID")?)?,
         ("GET", "/api/launch") => app.launch.clone(),
-        // Lets a client tell this service from another program on the same port.
+        // Lets a client tell this service from another program on the same port — and
+        // lets the subnet scan find nodes: the id and name are stable, and `share`
+        // says whether this node accepts peer requests at all.
         ("GET", "/api/identity") => {
-            json!({"service": "acemusic", "version": env!("CARGO_PKG_VERSION")})
+            let (id, name) = acemusic::lan::node_identity();
+            json!({
+                "service": "acemusic",
+                "version": env!("CARGO_PKG_VERSION"),
+                "id": id,
+                "name": name,
+                "share": acemusic::settings::read()["lan_listen"].as_bool().unwrap_or(false),
+            })
         }
         // Peers the presence beacon hears on the local network, plus this node's view.
         // Seeing a peer grants nothing; model copies and remote generation are separate,
         // user-initiated steps over the peer's own API.
-        ("GET", "/api/nearby") => match acemusic::lan::shared() {
-            Some(lan) => json!({"enabled": true, "node": lan.self_view(), "peers": lan.list()}),
-            None => json!({"enabled": false, "node": Value::Null, "peers": []}),
-        },
+        ("GET", "/api/nearby") => {
+            let saved = acemusic::settings::read();
+            match acemusic::lan::shared() {
+                Some(lan) => json!({
+                    "enabled": true,
+                    "node": lan.self_view(),
+                    "peers": acemusic::lan::merge_manual(lan.list(), &saved),
+                }),
+                None => json!({
+                    "enabled": false,
+                    "node": Value::Null,
+                    "peers": acemusic::lan::merge_manual(vec![], &saved),
+                }),
+            }
+        }
         // What this node has installed, for a peer that wants to copy instead of
         // download: the Hugging Face cache, the app's models folder and the tool
         // folders settings name.
@@ -566,10 +589,9 @@ fn dispatch(
             acemusic::settings::merge(&json!({"tools": tools}))?;
             json!({"tools": tools})
         }
-        // Whether this service's API also listens on the local network, and the token
-        // peers present to reach it (model copies, remote generation). The bind
-        // address is fixed at startup, so a change to the listen state restarts the
-        // service — but never while a song is being generated.
+        // Whether this node shares its models and generation with the local network,
+        // and the token peers present to reach it. The API always listens; the listen
+        // state gates what a peer may ask, checked per request — no restart needed.
         ("GET", "/api/lan") => {
             let saved = acemusic::settings::read();
             json!({
@@ -583,13 +605,6 @@ fn dispatch(
                 .and_then(Value::as_bool)
                 .context("listen must be true or false")?;
             let saved = acemusic::settings::read();
-            let current = saved
-                .get("lan_listen")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if listen != current && !app.current_group()?.is_empty() {
-                bail!("A song is being generated; change the network listen state when it has finished");
-            }
             let mut values = json!({"lan_listen": listen});
             if listen
                 && saved
@@ -601,13 +616,6 @@ fn dispatch(
                 values["lan_token"] = json!(acemusic::lan::fresh_token());
             }
             acemusic::settings::merge(&values)?;
-            if listen != current {
-                app.restart.store(true, Ordering::Release);
-                app.closing.store(true, Ordering::Release);
-                let mut reply = Reply::json(json!({"restarting": true, "listen": listen}))?;
-                reply.status = 202;
-                return Ok(reply);
-            }
             let token = acemusic::settings::read()
                 .get("lan_token")
                 .and_then(Value::as_str)
@@ -615,6 +623,36 @@ fn dispatch(
                 .to_string();
             json!({"listen": listen, "token": token, "restarting": false})
         }
+        // Nodes named by address for when discovery cannot reach them: a hostname or
+        // an IP is enough — the scheme and the default port are implied. The list is
+        // settings-backed and shows beside the heard peers.
+        ("POST", "/api/lan/peers") => {
+            let entry = acemusic::lan::checked_manual(&data).map_err(anyhow::Error::msg)?;
+            let op = data.get("op").and_then(Value::as_str).unwrap_or("add");
+            let mut list = acemusic::settings::read()
+                .get("manual_peers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let same = |existing: &Value| {
+                existing["address"] == entry["address"] && existing["port"] == entry["port"]
+            };
+            match op {
+                "add" => {
+                    if !list.iter().any(same) {
+                        list.push(entry);
+                    }
+                }
+                "remove" => list.retain(|existing| !same(existing)),
+                _ => bail!("op must be add or remove"),
+            }
+            acemusic::settings::merge(&json!({"manual_peers": list}))?;
+            json!({"manual_peers": list})
+        }
+        ("GET", "/api/lan/peers") => acemusic::settings::read()
+            .get("manual_peers")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
             if app.profiles.lock().unwrap().active() {

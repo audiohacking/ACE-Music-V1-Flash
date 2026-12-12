@@ -1,13 +1,13 @@
-//! LAN presence: a passive UDP beacon that lets ACE Music nodes on the same local
-//! network find each other.
+//! LAN presence: two layers that let ACE Music nodes on the same local network find
+//! each other — a UDP beacon (multicast group plus local-subnet broadcast on a
+//! well-known port), and a subnet scan that sweeps the service port range over TCP
+//! and identity-probes what answers. The scan is the layer that survives routers
+//! filtering multicast and broadcast; the beacon is the fast, quiet layer on top.
 //!
-//! Each service announces itself on an administratively scoped multicast group every
-//! few seconds and listens for the others. The announcement carries the node's name,
-//! port, memory and version — no secrets — and seeing a peer grants nothing: copying
-//! models or generating on another node are separate, user-initiated steps over that
-//! peer's HTTP API. Presence is off when settings say `"lan_discovery": false`, and a
-//! network that refuses multicast simply means no peer list; the service never depends
-//! on it.
+//! Announcements carry the node's name, port, memory and version — no secrets — and
+//! seeing a peer grants nothing: copying models or generating on another node are
+//! separate, user-initiated steps over that peer's HTTP API. Presence is off when
+//! settings say `"lan_discovery": false`; the service never depends on it.
 //!
 //! macOS 15 asks the user once before an app may talk on the local network; that
 //! prompt is the consent moment for this feature.
@@ -16,9 +16,9 @@ use crate::hardware::Hardware;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
-    net::{Ipv4Addr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -27,19 +27,31 @@ use std::{
 /// Administratively scoped group (RFC 2365), reserved for local organization traffic;
 /// routers do not forward it, so presence never leaves the LAN.
 pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 37, 11);
-/// The beacon listens on the service's HTTP port plus one: the port-range scan gives
-/// each service on a machine its own HTTP port, so two services keep distinct beacon
-/// ports and still hear each other.
+/// The beacon's port sits one past the default service port; every node uses the
+/// well-known port (see `beacon_port`) whatever its own HTTP port became.
 pub const PORT_OFFSET: u16 = 1;
 /// How often a node announces itself.
 const HELLO_EVERY: Duration = Duration::from_secs(5);
-/// A peer that stops answering for this long is gone (three missed hellos).
-const PEER_TTL: Duration = Duration::from_secs(15);
+/// A peer that stops answering for this long is gone — long enough that the scan's
+/// slower heartbeat, and a busy machine's missed hellos, never drop a real peer.
+const PEER_TTL: Duration = Duration::from_secs(30);
+/// How often the subnet scan sweeps, and how hard: workers, connect timeout and the
+/// identity probe's allowance.
+const SCAN_EVERY: Duration = Duration::from_secs(10);
+const SCAN_WORKERS: usize = 24;
+const SCAN_TIMEOUT: Duration = Duration::from_millis(200);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The receive loop wakes at least this often to send its hello.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// Hellos are small; anything larger is not one of ours and is dropped unread.
 const MAX_HELLO: usize = 2048;
 const GIB: u64 = 1024 * 1024 * 1024;
+
+/// The beacon's well-known port: every node announces and listens here whatever its
+/// own HTTP port became, so nodes that fell back to different ports still meet.
+pub fn beacon_port() -> u16 {
+    crate::address::DEFAULT_PORT + PORT_OFFSET
+}
 
 /// What this node tells the network about itself.
 #[derive(Debug, Clone)]
@@ -137,6 +149,51 @@ impl Lan {
             }
         }
         true
+    }
+
+    /// Record a peer the subnet scan found: an identity, not a hello — its memory is
+    /// unknown until it announces, and a beacon peer with the same id keeps its facts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_scanned(
+        &self,
+        id: &str,
+        name: &str,
+        address: &str,
+        port: u16,
+        ver: &str,
+        lan: bool,
+        now: Instant,
+    ) {
+        if id.is_empty() || id == self.node.id {
+            return;
+        }
+        let mut peers = self.peers.lock().unwrap();
+        match peers.get_mut(id) {
+            Some(peer) => {
+                peer.name = name.to_string();
+                peer.address = address.to_string();
+                peer.port = port;
+                peer.ver = ver.to_string();
+                peer.lan = lan;
+                peer.last_seen = now;
+            }
+            None => {
+                peers.insert(
+                    id.to_string(),
+                    Peer {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        address: address.to_string(),
+                        port,
+                        mem_gib: 0,
+                        ver: ver.to_string(),
+                        lan,
+                        first_seen: now,
+                        last_seen: now,
+                    },
+                );
+            }
+        }
     }
 
     /// Peers seen within the TTL, sorted by name, with how long each has been seen.
@@ -271,6 +328,12 @@ pub fn node(port: u16, hardware: &Hardware, saved: &Value) -> Node {
     }
 }
 
+/// The node's stable id and name, for the identity probe the subnet scan reads.
+pub fn node_identity() -> (String, String) {
+    let id = node_id().unwrap_or_else(|_| fresh_token());
+    (id, hostname())
+}
+
 /// A fresh pairing token for the local-network listener.
 pub fn fresh_token() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -349,6 +412,153 @@ pub fn checked_manual(data: &Value) -> Result<Value, String> {
     Ok(json!({"address": address, "port": port, "name": name}))
 }
 
+/// The machine's non-loopback IPv4 subnets: address and netmask of every usable
+/// interface. The scan is a no-op where getifaddrs is not used; the beacon carries
+/// presence there.
+#[cfg(unix)]
+fn subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut current = head;
+        while !current.is_null() {
+            let entry = &*current;
+            let (addr, mask) = (entry.ifa_addr, entry.ifa_netmask);
+            if !addr.is_null()
+                && !mask.is_null()
+                && (*addr).sa_family as i32 == libc::AF_INET
+            {
+                let sin = addr as *const libc::sockaddr_in;
+                let mask_sin = mask as *const libc::sockaddr_in;
+                let ip = Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr));
+                // BSD keeps a netmask in sin_addr; Linux has a sin_mask field.
+                #[cfg(target_os = "linux")]
+                let mask_raw = (*mask_sin).sin_mask.s_addr;
+                #[cfg(not(target_os = "linux"))]
+                let mask_raw = (*mask_sin).sin_addr.s_addr;
+                let netmask = Ipv4Addr::from(u32::from_be(mask_raw));
+                // The loopback test below also drops the loopback interface.
+                if !ip.is_loopback() {
+                    out.push((ip, netmask));
+                }
+            }
+            current = entry.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    out
+}
+
+#[cfg(not(unix))]
+fn subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    Vec::new()
+}
+
+/// The scannable hosts of a subnet: everything between the network and broadcast
+/// address, capped so a wide mask cannot turn discovery into a storm.
+fn hosts_between(addr: Ipv4Addr, mask: Ipv4Addr) -> Vec<Ipv4Addr> {
+    let network = u32::from(addr) & u32::from(mask);
+    let broadcast = network | !u32::from(mask);
+    let mut hosts = Vec::new();
+    let mut value = network + 1;
+    while value < broadcast && hosts.len() < 4096 {
+        hosts.push(Ipv4Addr::from(value));
+        value += 1;
+    }
+    hosts
+}
+
+fn scan_loop(table: &Arc<Lan>) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(PROBE_TIMEOUT))
+        .build()
+        .into();
+    loop {
+        sweep(table, &agent);
+        std::thread::sleep(SCAN_EVERY);
+    }
+}
+
+/// One sweep: every host of every local subnet, across the service port range, in
+/// parallel; whatever answers with an acemusic identity becomes a peer.
+fn sweep(table: &Arc<Lan>, agent: &ureq::Agent) {
+    let mut hosts: Vec<Ipv4Addr> = Vec::new();
+    for (addr, mask) in subnets() {
+        hosts.extend(hosts_between(addr, mask));
+    }
+    hosts.dedup();
+    if hosts.is_empty() {
+        return;
+    }
+    let queue = Arc::new(Mutex::new(hosts.into_iter().collect::<VecDeque<_>>()));
+    std::thread::scope(|scope| {
+        for _ in 0..SCAN_WORKERS {
+            scope.spawn(|| {
+                loop {
+                    let host = queue.lock().unwrap().pop_front();
+                    let Some(host) = host else { return };
+                    probe_host(host, table, agent);
+                }
+            });
+        }
+    });
+}
+
+fn probe_host(host: Ipv4Addr, table: &Arc<Lan>, agent: &ureq::Agent) {
+    let range = crate::address::DEFAULT_PORT..crate::address::DEFAULT_PORT + crate::address::PORT_SPAN;
+    for port in range {
+        let addr = SocketAddr::from((host, port));
+        match TcpStream::connect_timeout(&addr, SCAN_TIMEOUT) {
+            Ok(stream) => {
+                drop(stream);
+                if let Some((id, name, ver, share)) = probe_identity(&addr, agent) {
+                    table.note_scanned(
+                        &id,
+                        &name,
+                        &host.to_string(),
+                        port,
+                        &ver,
+                        share,
+                        Instant::now(),
+                    );
+                }
+                return;
+            }
+            // A filtered host eats the timeout; its other ports would too.
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return,
+            Err(_) => continue,
+        }
+    }
+}
+
+fn probe_identity(
+    addr: &SocketAddr,
+    agent: &ureq::Agent,
+) -> Option<(String, String, String, bool)> {
+    let response = agent
+        .get(&format!("http://{addr}/api/identity"))
+        .call()
+        .ok()?;
+    if response.status() != 200 {
+        return None;
+    }
+    let mut body = response.into_body();
+    let value: Value = serde_json::from_reader(body.as_reader()).ok()?;
+    if value["service"].as_str() != Some("acemusic") {
+        return None;
+    }
+    Some((
+        value["id"].as_str()?.to_string(),
+        value["name"].as_str().unwrap_or("").to_string(),
+        value["version"].as_str().unwrap_or("").to_string(),
+        value["share"].as_bool().unwrap_or(false),
+    ))
+}
+
 /// Whether a request from `remote_loopback` may reach the API. Loopback clients are
 /// the machine's own UI and CLI and never need a token; a request from elsewhere on
 /// the network must present the node's token. With no token set, remote requests are
@@ -384,16 +594,14 @@ pub fn shared() -> Option<Arc<Lan>> {
     SHARED.get().cloned()
 }
 
-/// Announce `node` on the local network and listen for peers, on a detached thread
-/// that lives as long as the service. None when the socket could not be made (no
-/// multicast, port held): presence is optional, the service is not.
+/// Announce `node` on the local network and keep the peer table alive: the UDP beacon
+/// when its well-known port is free, and the subnet scan always — the scan is the
+/// layer that survives routers filtering multicast and broadcast, and a beacon port
+/// already held by another local presence (the setup page's, say) is fine.
 pub fn spawn(node: Node) -> Option<Arc<Lan>> {
     let lan = Arc::new(Lan::new(node));
+    let port = beacon_port();
     let packet = hello(&lan.node);
-    if packet.is_empty() {
-        return None;
-    }
-    let port = lan.node.port.checked_add(PORT_OFFSET)?;
     let socket = UdpSocket::bind(("0.0.0.0", port))
         .and_then(|socket| {
             socket.set_broadcast(true)?;
@@ -401,46 +609,51 @@ pub fn spawn(node: Node) -> Option<Arc<Lan>> {
             socket.join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)?;
             Ok(socket)
         })
-        .map_err(|error| {
-            eprintln!("LAN presence off: cannot listen on port {port} ({error})")
-        })
-        .ok()?;
-    let destination = (GROUP, port);
-    // Some routers and Wi-Fi access points filter multicast; the local-subnet
-    // broadcast carries the same hello to the whole segment. Both obey the same
-    // local-network permission, and neither is answered by anything that is not an
-    // ACE Music node.
-    let broadcast = (Ipv4Addr::BROADCAST, port);
-    let _ = socket.send_to(&packet, destination);
-    let _ = socket.send_to(&packet, broadcast);
+        .ok()
+        .filter(|_| !packet.is_empty());
+    if let Some(socket) = socket {
+        let destination = (GROUP, port);
+        // Some routers and Wi-Fi access points filter multicast; the local-subnet
+        // broadcast carries the same hello to the whole segment. Both obey the
+        // same local-network permission, and neither is answered by anything that
+        // is not an ACE Music node.
+        let broadcast = (Ipv4Addr::BROADCAST, port);
+        let _ = socket.send_to(&packet, destination);
+        let _ = socket.send_to(&packet, broadcast);
+        let table = Arc::clone(&lan);
+        std::thread::Builder::new()
+            .name("lan-beacon".into())
+            .spawn(move || {
+                let mut buffer = [0u8; MAX_HELLO];
+                let mut last_hello = Instant::now();
+                loop {
+                    match socket.recv_from(&mut buffer) {
+                        Ok((size, source)) => {
+                            ingest(
+                                &table,
+                                &buffer[..size],
+                                &source.ip().to_string(),
+                                Instant::now(),
+                            );
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
+                        // The socket is gone; the scan keeps presence alive.
+                        Err(_) => break,
+                    }
+                    if last_hello.elapsed() >= HELLO_EVERY {
+                        // A missed hello only delays discovery; the next one follows.
+                        let _ = socket.send_to(&packet, destination);
+                        let _ = socket.send_to(&packet, broadcast);
+                        last_hello = Instant::now();
+                    }
+                }
+            })
+            .ok();
+    }
     let table = Arc::clone(&lan);
     std::thread::Builder::new()
-        .name("lan-beacon".into())
-        .spawn(move || {
-            let mut buffer = [0u8; MAX_HELLO];
-            let mut last_hello = Instant::now();
-            loop {
-                match socket.recv_from(&mut buffer) {
-                    Ok((size, source)) => {
-                        ingest(
-                            &table,
-                            &buffer[..size],
-                            &source.ip().to_string(),
-                            Instant::now(),
-                        );
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
-                    // The socket is gone; presence ends with it.
-                    Err(_) => break,
-                }
-                if last_hello.elapsed() >= HELLO_EVERY {
-                    // A missed hello only delays discovery; the next one follows.
-                    let _ = socket.send_to(&packet, destination);
-                    let _ = socket.send_to(&packet, broadcast);
-                    last_hello = Instant::now();
-                }
-            }
-        })
+        .name("lan-scan".into())
+        .spawn(move || scan_loop(&table))
         .ok();
     let _ = SHARED.set(Arc::clone(&lan));
     Some(lan)
@@ -660,5 +873,46 @@ mod tests {
         assert!(checked_manual(&json!({"address": ""})).is_err());
         assert!(checked_manual(&json!({"address": "mac.local", "port": 80})).is_err());
         assert!(checked_manual(&json!({"address": "mac.local", "port": "x"})).is_err());
+    }
+
+    #[test]
+    fn the_scan_sweeps_hosts_between_network_and_broadcast() {
+        let hosts =
+            hosts_between(Ipv4Addr::new(192, 168, 1, 23), Ipv4Addr::new(255, 255, 255, 0));
+        assert_eq!(hosts.len(), 254);
+        assert_eq!(hosts[0], Ipv4Addr::new(192, 168, 1, 1));
+        assert_eq!(hosts[253], Ipv4Addr::new(192, 168, 1, 254));
+        let wide = hosts_between(Ipv4Addr::new(10, 0, 0, 5), Ipv4Addr::new(255, 0, 0, 0));
+        assert_eq!(wide.len(), 4096, "a wide mask is capped");
+    }
+
+    #[test]
+    fn the_beacon_port_is_well_known() {
+        assert_eq!(beacon_port(), 23766);
+    }
+
+    #[test]
+    fn a_scanned_peer_joins_and_matches_a_beacon_peer_by_id() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        lan.note(&peer_hello("peer-a"), "192.168.1.20", now);
+        assert_eq!(lan.view(now)[0]["mem_gib"], 32);
+        // The scan meets the same node: its id matches, memory stays what the hello said.
+        lan.note_scanned(
+            "peer-a",
+            "node-peer-a",
+            "192.168.1.20",
+            23765,
+            "0.11.2",
+            true,
+            now + Duration::from_secs(5),
+        );
+        let peers = lan.view(now + Duration::from_secs(5));
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0]["mem_gib"], 32);
+        assert_eq!(peers[0]["lan"], true);
+        // This very node never becomes its own peer.
+        lan.note_scanned("self", "me", "192.168.1.23", 23765, "0.11.2", true, now);
+        assert_eq!(lan.view(now).len(), 1);
     }
 }

@@ -110,11 +110,16 @@
           <p class="dim" data-text="peer.explain"></p>
           <p class="hint" id="peer-recommended" data-text="peer.recommended" hidden></p>
           <div id="peer-list"></div>
+          <div class="inline-actions">
+            <button id="peer-rescan" type="button" class="secondary" data-text="peer.rescan"></button>
+          </div>
+          <p class="hint" data-text="peer.manual_hint"></p>
           <div class="path-row" id="peer-manual-row">
             <input dir="ltr" id="peer-manual" type="text" spellcheck="false" autocomplete="off">
             <button id="peer-manual-go" type="button" class="secondary" data-text="peer.manual"></button>
           </div>
           <div id="peer-panel" hidden>
+            <p class="hint" data-text="peer.token_hint"></p>
             <div class="path-row">
               <input dir="ltr" id="peer-token" type="password" spellcheck="false" autocomplete="off">
               <button id="peer-check" type="button" class="secondary" data-text="peer.check"></button>

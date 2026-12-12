@@ -634,14 +634,10 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
         .get_one::<u16>("port")
         .copied()
         .or_else(|| url::Url::parse(&address::from_environment()?).ok()?.port());
-    // The listen state is a setting; when it is on, the API also answers the local
-    // network, where peers must present the node's token. The bind address is fixed
-    // at startup, which is why changing it restarts the service.
-    let bind_ip = if acemusic::settings::read()["lan_listen"].as_bool().unwrap_or(false) {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
+    // The API always listens on the local network: discovery needs it, and past the
+    // identity probe everything is gated — token-authenticated when sharing is on,
+    // refused when it is off. The listen state is a per-request setting, not a bind.
+    let bind_ip = "0.0.0.0";
     let listener = match named {
         Some(port) => std::net::TcpListener::bind((bind_ip, port)).with_context(|| {
             format!("Port {port} is in use by another program or another ACE Music service")

@@ -2111,6 +2111,39 @@ $("lan-token-copy").onclick=async()=>{
   flash($("lan-token-copy"),"settings.lan_copied");
 };
 
+// Nodes named by address: a hostname or IP is enough, the default port implied.
+async function loadManualPeers(){
+  let list;
+  try{ list=await (await api("/api/lan/peers")).json(); }catch{ list=[]; }
+  const box=$("lan-manual-list");
+  box.replaceChildren();
+  for(const peer of list||[]){
+    const row=document.createElement("div");
+    row.className="lan-manual-row";
+    const text=document.createElement("span");
+    text.textContent=peer.name?`${peer.name} — ${peer.address}:${peer.port}`:`${peer.address}:${peer.port}`;
+    const remove=document.createElement("button");
+    remove.type="button";
+    remove.className="quiet";
+    remove.textContent=t("settings.lan_manual_remove");
+    remove.onclick=async()=>{
+      try{ await api("/api/lan/peers",{op:"remove",address:peer.address,port:peer.port}); }
+      catch(failure){ error(failure.message); }
+      loadManualPeers(); refreshNearby();
+    };
+    row.append(text,remove);
+    box.append(row);
+  }
+}
+$("lan-manual-add").onclick=async()=>{
+  const address=$("lan-manual-address").value.trim();
+  if(!address) return;
+  try{ await api("/api/lan/peers",{op:"add",address}); $("lan-manual-address").value=""; }
+  catch(failure){ error(failure.message); }
+  loadManualPeers(); refreshNearby();
+};
+loadManualPeers();
+
 // Init: pairing tokens, the first nearby sweep, and a remote run still in flight.
 loadPeerTokens();
 refreshNearby();
