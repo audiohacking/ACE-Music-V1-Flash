@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
+from .. import mlx_checkpoint_bits
 from ...lm import contract
 from ...lm.loop_config import DraftCheckpoint, loop_depth
 from ...host.loading import model_load
@@ -49,6 +50,8 @@ class LoopLMRuntime:
         from mlx_lm import load
 
         bits = int(bits)
+        # A checkpoint quantized ahead of time loads as it is, at the width it was written with.
+        stored = mlx_checkpoint_bits(self.target_path, bits)
         started = perf_counter()
         self.model = self.target = self.drafter = self.music_stage = None
         with self.lock:
@@ -64,7 +67,7 @@ class LoopLMRuntime:
                     "checkpoint": self.target_path,
                 },
             )
-            if bits != 16:
+            if bits != 16 and stored is None:
                 # MLX affine round-to-nearest on every Linear and the tied embedding, group 64.
                 nn.quantize(model, group_size=64, bits=bits, mode="affine")
                 mx.eval(model.parameters())

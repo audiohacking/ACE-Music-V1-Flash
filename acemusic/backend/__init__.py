@@ -45,6 +45,9 @@ def checkpoint_scheme(path):
     float8 in groups of 32 with a shared exponent (``format: mxfp8-quantized``).
     """
     config = json.loads((Path(path) / "config.json").read_text(encoding="utf-8"))
+    if config.get("quantization"):
+        # Quantized by MLX (src/tools/quantize_lm_mlx.py): vLLM cannot read it.
+        return "mlx"
     quantization = config.get("quantization_config")
     if not quantization:
         return "bf16"
@@ -66,7 +69,28 @@ def checkpoint_scheme(path):
 # What --bits asks of a vLLM checkpoint. FP8 and MXFP8 are also 8 bits but another format,
 # chosen with the service's --precision or a --target, never by --bits 8.
 BITS_SCHEME = {4: "int4", 8: "int8", 16: "bf16"}
-SCHEME_LABEL = {"bf16": "BF16", "int4": "INT4", "int8": "INT8", "fp8": "FP8", "mxfp8": "MXFP8"}
+SCHEME_LABEL = {"bf16": "BF16", "int4": "INT4", "int8": "INT8", "fp8": "FP8", "mxfp8": "MXFP8", "mlx": "MLX-quantized"}
+
+
+def mlx_checkpoint_bits(path, bits):
+    """Check ``--bits`` against an MLX language model that may already be quantized.
+
+    A checkpoint written by ``src/tools/quantize_lm_mlx.py`` (or ``mlx_lm.convert``) carries a
+    ``quantization`` block, and mlx-lm builds its quantized layers as it loads, so ``--bits``
+    cannot change its width. A different ``--bits`` is refused rather than reported as a width
+    the weights do not have. Returns the stored width, or None for a BF16 checkpoint.
+    """
+    config = json.loads((Path(path) / "config.json").read_text(encoding="utf-8"))
+    quantization = config.get("quantization")
+    if not quantization:
+        return None
+    stored = int(quantization["bits"])
+    if stored != int(bits):
+        raise ValueError(
+            f"{path} is already quantized to {stored} bits by MLX; start with --bits {stored}, "
+            "or point --target at the BF16 language model to choose another width"
+        )
+    return stored
 
 
 def vllm_checkpoint(models, target, bits):
