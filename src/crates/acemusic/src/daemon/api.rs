@@ -455,6 +455,43 @@ fn dispatch(
             acemusic::models::status()
         }
         ("GET", "/api/models/copy") => acemusic::models::status(),
+        // A peer's catalog, fetched through this node: the browser never talks to the
+        // peer directly and the token never sits in a URL.
+        ("POST", "/api/models/peer") => {
+            let source = data.get("source").and_then(Value::as_str).unwrap_or("");
+            if !(source.starts_with("http://") || source.starts_with("https://")) {
+                bail!("source must be an http address");
+            }
+            acemusic::models::peer_catalog(
+                source,
+                data.get("token").and_then(Value::as_str).unwrap_or(""),
+            )?
+        }
+        // Remember a peer's token so later actions (catalog, copy, remote generation)
+        // do not ask for it again. Keyed by the peer's stable id from the beacon.
+        ("POST", "/api/peers") => {
+            let id = data.get("id").and_then(Value::as_str).unwrap_or("");
+            if id.is_empty()
+                || id.len() > 64
+                || !id.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            {
+                bail!("id must be a plain identifier");
+            }
+            let token = data.get("token").and_then(Value::as_str).unwrap_or("").to_string();
+            let name = data.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let mut peers = acemusic::settings::read()
+                .get("peers")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            peers.insert(id.to_string(), json!({"token": token, "name": name}));
+            acemusic::settings::merge(&json!({"peers": peers}))?;
+            json!({"paired": true})
+        }
+        ("GET", "/api/peers") => acemusic::settings::read()
+            .get("peers")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
         // Remote generation: ask a peer on the local network to generate, follow its
         // job and import the finished song. The peer runs its own engine as always;
         // the import lands as an ordinary uploaded song this library can cover.

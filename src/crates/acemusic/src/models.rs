@@ -2,7 +2,7 @@
 //! installed across all of its model places, for a peer on the local network to copy
 //! from instead of downloading.
 use crate::plan::{self, Precision};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -338,6 +338,28 @@ fn confined(path: PathBuf, root: &Path) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let candidate = path.canonicalize().ok()?;
     candidate.starts_with(&root).then_some(candidate)
+}
+
+/// Fetch a peer's model catalog through this node: the browser never talks to the
+/// peer directly, and the token never sits in a URL.
+pub fn peer_catalog(source: &str, token: &str) -> Result<Value> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let mut request = agent.get(&format!("{}/api/models", source.trim_end_matches('/')));
+    if !token.is_empty() {
+        request = request.header("x-acemusic-token", token);
+    }
+    let response = request.call()?;
+    let status = response.status().as_u16();
+    let mut body = response.into_body();
+    let text = body.read_to_string()?;
+    if status != 200 {
+        bail!("the peer answered {status}");
+    }
+    serde_json::from_str(&text).context("the peer's catalog was not JSON")
 }
 
 /// One file a peer asks to receive: its catalog path, its size and — for Hugging
