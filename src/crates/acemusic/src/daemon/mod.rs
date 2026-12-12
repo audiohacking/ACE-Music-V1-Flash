@@ -756,6 +756,8 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
         std::env::var("ACEMUSIC_LOOP_DEPTH").ok().as_deref(),
         &saved["launch"],
     )?;
+    let (fixed_window, window_source) =
+        launch::fixed_window(options.get_flag("fixed-window"), &saved["launch"])?;
     let mut chosen = launch::decide(
         &hardware,
         &launch::Flags {
@@ -787,8 +789,11 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
         .push(("ACEMUSIC_LOOP_DEPTH".into(), loop_depth.to_string()));
     chosen.report["loop_depth"] = json!(loop_depth);
     chosen.report["loop_depth_source"] = json!(depth_source);
+    chosen.report["fixed_window"] = json!(fixed_window);
+    chosen.report["fixed_window_source"] = json!(window_source);
     chosen.report["saved"] = saved["launch"].clone();
     launch_options["loop-depth"] = json!(loop_depth.to_string());
+    launch_options["fixed-window"] = json!(fixed_window.to_string());
     eprintln!("{}", launch::summary(&chosen.report));
     for note in chosen.report["notes"].as_array().into_iter().flatten() {
         eprintln!("  {}", note.as_str().unwrap_or_default());
@@ -799,7 +804,6 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
             json!(crate::service::canonical(path).unwrap_or_else(|_| path.clone()));
     }
     launch_options["staged"] = json!(staged.to_string());
-    launch_options["fixed-window"] = json!("true");
     let app = Arc::new(App {
         launch_options,
         launch: chosen.report,
@@ -828,8 +832,13 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
         out.to_string_lossy().into(),
         "--models".into(),
         models.to_string_lossy().into(),
-        "--fixed-window".into(),
     ];
+    // The node's audio window choice: the fixed 768-frame workers, or the adaptive
+    // timeline when this node chose it. The engine forces it onto every session, so a
+    // remote request can never override what this node renders with.
+    if fixed_window {
+        arguments.push("--fixed-window".into());
+    }
     for name in [
         "target",
         "drafter",

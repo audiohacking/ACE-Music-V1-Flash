@@ -59,12 +59,20 @@ pub fn checked_launch(launch: &Value) -> Result<Value> {
         }
         checked.insert("loop_depth".into(), depth.clone());
     }
+    // The audio window is this node's choice too: fixed workers or the adaptive timeline,
+    // in every launch mode.
+    if let Some(fixed) = fields.get("fixed_window") {
+        if !fixed.is_boolean() {
+            bail!("fixed_window must be a boolean");
+        }
+        checked.insert("fixed_window".into(), fixed.clone());
+    }
     if mode != "manual" {
         return Ok(Value::Object(checked));
     }
     for (name, value) in fields {
         let valid = match name.as_str() {
-            "mode" | "loop_depth" => continue,
+            "mode" | "loop_depth" | "fixed_window" => continue,
             "precision" => value
                 .as_str()
                 .and_then(crate::plan::Precision::parse)

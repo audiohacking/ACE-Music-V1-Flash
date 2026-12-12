@@ -62,6 +62,24 @@ pub fn core_depth(
     Ok((2, "default"))
 }
 
+/// The audio window the executor renders: the fixed 768-frame workers, or the adaptive
+/// timeline when this node chose it. A --fixed-window flag of this launch wins; the saved
+/// choice applies otherwise; fixed is the default, as it always has been.
+pub fn fixed_window(flag: bool, saved: &Value) -> anyhow::Result<(bool, &'static str)> {
+    if flag {
+        return Ok((true, "cli"));
+    }
+    match saved.get("fixed_window") {
+        Some(value) => Ok((
+            value
+                .as_bool()
+                .ok_or_else(|| anyhow::anyhow!("Saved fixed_window must be a boolean"))?,
+            "settings",
+        )),
+        None => Ok((true, "default")),
+    }
+}
+
 const SWITCHES: [(&str, &str); 3] = [
     ("low_vram", "ACEMUSIC_LOW_VRAM"),
     ("split_vocab", "ACEMUSIC_SPLIT_VOCAB"),
@@ -524,6 +542,24 @@ mod tests {
             }],
             simulated: false,
         }
+    }
+
+    #[test]
+    fn the_audio_window_follows_the_flag_then_the_saved_choice() {
+        // The flag of this launch forces the fixed window and nothing overrides it.
+        assert_eq!(fixed_window(true, &json!({"fixed_window": false})).unwrap(), (true, "cli"));
+        // Without a flag the saved choice applies; nothing saved keeps the fixed default.
+        assert_eq!(fixed_window(false, &json!({})).unwrap(), (true, "default"));
+        assert_eq!(
+            fixed_window(false, &json!({"fixed_window": false})).unwrap(),
+            (false, "settings")
+        );
+        assert_eq!(
+            fixed_window(false, &json!({"fixed_window": true})).unwrap(),
+            (true, "settings")
+        );
+        // A hand-edited value that is not a boolean is refused, not silently ignored.
+        assert!(fixed_window(false, &json!({"fixed_window": "yes"})).is_err());
     }
 
     #[test]

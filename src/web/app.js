@@ -1764,6 +1764,10 @@ const showLaunch=(found)=>{
   const depth=$("launch-loop-depth");
   depth.value=String(found.loop_depth ?? 2);
   depth.disabled=["cli","env"].includes(found.loop_depth_source);
+  // The audio window is this node's own choice; only a launch flag overrides it.
+  const windowSelect=$("launch-fixed-window");
+  windowSelect.value=String(found.fixed_window ?? true);
+  windowSelect.disabled=["cli"].includes(found.fixed_window_source);
   $("launch-settings").hidden=false;
   // Depth still applies to runtimes without a hardware recommendation.
   if (!found.recommended || found.mode==="off") {
@@ -1791,12 +1795,14 @@ const launchChoices=()=>{
   if (!launchPlan) return undefined;
   const select=$("launch-loop-depth");
   const depth=select.disabled ? launchPlan.saved?.loop_depth : Number(select.value);
+  const windowSelect=$("launch-fixed-window");
+  const fixedWindow=windowSelect.disabled ? launchPlan.saved?.fixed_window : windowSelect.value==="true";
   if (!launchPlan.recommended || launchPlan.mode==="off") {
-    return {...launchPlan.saved,mode:launchPlan.mode,loop_depth:depth};
+    return {...launchPlan.saved,mode:launchPlan.mode,loop_depth:depth,fixed_window:fixedWindow};
   }
-  if (launchMode()!=="manual") return {mode:"auto",loop_depth:depth};
-  if (launchMlx()) return {mode:"manual",loop_depth:depth,staged:$("launch-staged").value==="true"};
-  return {mode:"manual",loop_depth:depth,precision:$("launch-precision").value,staged:$("launch-staged").value==="true",
+  if (launchMode()!=="manual") return {mode:"auto",loop_depth:depth,fixed_window:fixedWindow};
+  if (launchMlx()) return {mode:"manual",loop_depth:depth,staged:$("launch-staged").value==="true",fixed_window:fixedWindow};
+  return {mode:"manual",loop_depth:depth,precision:$("launch-precision").value,staged:$("launch-staged").value==="true",fixed_window:fixedWindow,
     ...Object.fromEntries(LAUNCH_SWITCHES.map((name)=>[name,$(`launch-${name}`).checked]))};
 };
 document.querySelectorAll('input[name="launch-mode"]').forEach((input)=>{ input.onchange=showLaunchMode; });

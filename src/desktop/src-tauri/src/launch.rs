@@ -337,6 +337,11 @@ mod tests {
             checked_launch(&json!({"mode": "auto", "staged": true})).unwrap(),
             json!({"mode": "auto"})
         );
+        // The audio window is a node choice kept in every mode, like core depth.
+        assert_eq!(
+            checked_launch(&json!({"mode": "auto", "fixed_window": false})).unwrap(),
+            json!({"mode": "auto", "fixed_window": false})
+        );
         let manual =
             json!({"mode": "manual", "precision": "int4", "staged": true, "split_vocab": false});
         assert_eq!(checked_launch(&manual).unwrap(), manual);
@@ -344,6 +349,7 @@ mod tests {
             json!({"mode": "sometimes"}),
             json!({"mode": "manual", "precision": "int3"}),
             json!({"mode": "manual", "staged": "yes"}),
+            json!({"mode": "auto", "fixed_window": "yes"}),
             json!({"mode": "manual", "audio_vram_gib": -1}),
             json!({"mode": "manual", "colour": "blue"}),
             json!([1]),
