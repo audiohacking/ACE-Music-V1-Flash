@@ -134,12 +134,15 @@ form { display:grid; gap:16px }
 /* Groups inside a section: a quiet heading under a hairline. */
 .form-section .group { display:flex; align-items:center; gap:8px; margin-top:6px; padding-top:12px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; font-weight:600 }
 .form-section .group .quiet { margin-left:auto; height:26px }
-/* Cover strength: how closely the cover follows the reference. */
-.cover-strength { display:grid; gap:7px }
-.cover-strength label { display:flex; align-items:center; gap:9px; color:var(--dim); font-size:13px; cursor:pointer }
-.cover-strength input { accent-color:var(--signal); width:15px; height:15px; flex:none }
-.cover-strength input:checked + span { color:var(--text) }
-.cover-strength label:has(input:checked) { color:var(--text) }
+/* Cover strength: one slider, three short stops — never a wall of sentences. */
+.cover-strength { display:grid; gap:6px; padding-top:2px }
+.strength-head { display:flex; align-items:baseline; justify-content:space-between; gap:10px; color:var(--dim); font-size:12.5px }
+.strength-head strong { color:var(--text); font-size:12.5px }
+#strength-range { width:100%; accent-color:var(--signal); height:22px; margin:0 }
+.strength-stops { display:flex; justify-content:space-between; gap:6px }
+.strength-stops button { background:transparent; color:var(--dim); font-size:12px; height:24px; padding:0 9px }
+.strength-stops button:not(:disabled):hover { background:var(--raised); color:var(--text) }
+.strength-stops button[aria-pressed=true] { background:var(--raised); color:var(--text); font-weight:600 }
 /* The action row: one height, one quiet fill; Generate is the only filled colour and the only word. */
 .actions > * { height:44px }
 .actions .primary { padding:0 20px; font-size:15px; font-weight:600; letter-spacing:.01em }

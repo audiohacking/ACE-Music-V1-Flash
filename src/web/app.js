@@ -1370,6 +1370,7 @@ function renderText() {
   drawTimeline();
   showLyrics();
   showCollections();
+  showStrength();
   if(mode==="live") loadHistory();
 }
 $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
@@ -1532,7 +1533,13 @@ document.addEventListener("click",(e)=>{
   const picker=$("reference-picker");
   if(picker&&!picker.hidden&&!e.target.closest("#reference")) picker.hidden=true;
 });
-const coverStrength=()=>document.querySelector('input[name="cover_strength"]:checked')?.value||"literal";
+const STRENGTHS=["literal","melody","style"];
+const coverStrength=()=>STRENGTHS[Math.min(2,Math.max(0,Number($("strength-range").value)||0))];
+function showStrength() {
+  const value=Math.min(2,Math.max(0,Number($("strength-range").value)||0));
+  $("strength-name").textContent=t(`cover.strength.${STRENGTHS[value]}.short`);
+  document.querySelectorAll(".strength-stops button").forEach((button)=>button.setAttribute("aria-pressed",String(Number(button.dataset.strength)===value)));
+}
 // The same melody usually carries the same words: bring the song's lyrics along when the
 // form has none yet.
 async function bringLyrics(song) {
@@ -1572,10 +1579,15 @@ async function setReference(song) {
   showGenerate();
 }
 // Changing the strength re-reads the reference: melody asks SheetSage2 for the two melody
-// lines, literal for the full transcription, style drops the score entirely.
-for(const input of document.querySelectorAll('input[name="cover_strength"]')) {
-  input.onchange=()=>{ if(reference) setReference({id:reference.id,title:reference.title,seconds:reference.seconds||0}); };
+// lines, literal for the full transcription, style drops the score entirely. The slider
+// commits on release, so dragging never starts a transcription.
+const strengthChanged=()=>{ if(reference) setReference({id:reference.id,title:reference.title,seconds:reference.seconds||0}); };
+$("strength-range").oninput=showStrength;
+$("strength-range").onchange=strengthChanged;
+for(const button of document.querySelectorAll(".strength-stops button")) {
+  button.onclick=()=>{ $("strength-range").value=button.dataset.strength; showStrength(); strengthChanged(); };
 }
+showStrength();
 $("reference-clear").onclick=()=>{ reference=null; showReference(); };
 $("reference").addEventListener("dragover",(e)=>{
   // Some WebKit versions lose the custom type from the drag session while keeping

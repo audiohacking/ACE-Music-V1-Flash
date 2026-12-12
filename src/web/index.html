@@ -90,11 +90,14 @@
             <p id="reference-note" class="hint" role="status"></p>
             <div id="reference-picker" hidden></div>
           </div>
-          <div class="cover-strength" id="cover-strength" role="radiogroup" data-i18n-attr="aria-label:cover.strength;title:cover.strength.title" hidden>
-            <p class="group" data-i18n="cover.strength">改编强度</p>
-            <label><input type="radio" name="cover_strength" value="literal" checked><span data-i18n="cover.strength.literal">忠实：跟随原曲旋律与和弦</span></label>
-            <label><input type="radio" name="cover_strength" value="melody"><span data-i18n="cover.strength.melody">旋律：只跟随旋律，编曲自由</span></label>
-            <label><input type="radio" name="cover_strength" value="style"><span data-i18n="cover.strength.style">风格：只借鉴感觉，重新创作</span></label>
+          <div class="cover-strength" id="cover-strength" hidden>
+            <div class="strength-head"><span data-i18n="cover.strength" data-i18n-attr="title:cover.strength.title">改编强度</span><strong id="strength-name"></strong></div>
+            <input id="strength-range" type="range" min="0" max="2" step="1" value="0" data-i18n-attr="aria-label:cover.strength.title">
+            <div class="strength-stops" role="group" data-i18n-attr="aria-label:cover.strength">
+              <button type="button" data-strength="0" aria-pressed="true" data-i18n="cover.strength.literal.short">忠实</button>
+              <button type="button" data-strength="1" aria-pressed="false" data-i18n="cover.strength.melody.short">旋律</button>
+              <button type="button" data-strength="2" aria-pressed="false" data-i18n="cover.strength.style.short">风格</button>
+            </div>
           </div>
         </fieldset>
         <fieldset class="form-section">
