@@ -441,7 +441,7 @@ pub fn for_rocm(os: &str, total_bytes: u64, free_bytes: Option<u64>) -> Plan {
     } else {
         vec![
             "The language model runs in vLLM on the ROCm build, and the DiT and audio decoder \
-             on PyTorch; install the ROCm vLLM wheel as docs/INSTALL.md describes."
+             on PyTorch; `acemusic setup` installs the ROCm vLLM wheel that docs/INSTALL.md names."
                 .to_string(),
             "vLLM scores the released bfloat16 checkpoint from MODELS/lm; a quantized \
              compressed-tensors checkpoint can replace it with --target."

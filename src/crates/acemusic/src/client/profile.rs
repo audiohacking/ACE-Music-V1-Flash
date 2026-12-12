@@ -60,8 +60,8 @@ fn no_recipe(options: &Value, wanted: Option<&str>) -> String {
     message.push_str(
         "\nThe weights and the Python environment have to be installed first: `acemusic \
          download` fetches the weights, and `acemusic setup` prepares the environment. With an \
-         AMD GPU, prepare the environment as docs/INSTALL.md describes and set ACEMUSIC_PYTHON \
-         to its interpreter instead of running setup.",
+         AMD GPU on Windows, prepare the environment as docs/INSTALL.md describes and set \
+         ACEMUSIC_PYTHON to its interpreter instead of running setup.",
     );
     message.push_str(
         "\nA service started earlier keeps answering with the code and environment it was \

@@ -60,7 +60,10 @@ def allow_musa_quantization():
     """
     from vllm.platforms import current_platform
 
-    if not current_platform.is_musa():
+    # Only vLLM's MUSA build defines is_musa(). On CUDA and ROCm, current_platform answers the
+    # unknown attribute with None (and a warning) rather than raising AttributeError.
+    is_musa = getattr(current_platform, "is_musa", None)
+    if not callable(is_musa) or not is_musa():
         return False
     capability = current_platform.get_device_capability()
     if capability is None:

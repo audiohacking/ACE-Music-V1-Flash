@@ -24,9 +24,15 @@ def _prefer_wheel_rocm():
     spec = importlib.util.find_spec("_rocm_sdk_core")
     if spec is None or not spec.submodule_search_locations:
         return
-    lib = Path(spec.submodule_search_locations[0]) / "lib"
+    root = Path(spec.submodule_search_locations[0])
+    lib = root / "lib"
     current = os.environ.get("LD_LIBRARY_PATH", "")
     os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(path for path in (str(lib), current) if path)
+    # AITER, which the ROCm vLLM wheel requires, reads the ROCm version from ROCM_HOME (or
+    # /opt/rocm) when it is imported and stops the engine when there is none. The wheel
+    # environment carries no system ROCm, so point it at the SDK that the wheel ships.
+    if not (os.environ.get("ROCM_HOME") or os.environ.get("ROCM_PATH")) and (root / ".info" / "version").is_file():
+        os.environ["ROCM_HOME"] = str(root)
     import torch  # noqa: F401
 
 
@@ -70,8 +76,31 @@ MUSA_CAPTURE_LIMIT = 512
 
 
 def _is_musa(platform):
-    """Whether the loaded vLLM reports Moore Threads' MUSA platform."""
-    return bool(getattr(platform, "is_musa", lambda: False)())
+    """Whether the loaded vLLM reports Moore Threads' MUSA platform.
+
+    Only vLLM's MUSA build defines ``is_musa``. vLLM's ``current_platform`` answers an
+    unknown attribute with None and a warning instead of raising AttributeError, so a
+    ``getattr`` default is never used and the value has to be checked before it is called.
+    """
+    is_musa = getattr(platform, "is_musa", None)
+    return callable(is_musa) and bool(is_musa())
+
+
+def _rocm_attention_backend():
+    """The attention backend to ask vLLM for on ROCm, or None to keep vLLM's own choice.
+
+    AITER's unified attention is the backend this model was tuned with on ROCm. vLLM imports
+    it from ``aiter.ops.triton.unified_attention``, but newer AITER releases (0.1.29.post1,
+    the one vLLM 0.34.0rc1.dev1108 pins) keep it under ``aiter.ops.triton.attention`` and the
+    engine then fails to start. Ask for it only where vLLM can import it. The files are looked
+    up instead of imported: importing AITER here would start HIP in this process.
+    """
+    spec = importlib.util.find_spec("aiter")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    triton = Path(spec.submodule_search_locations[0]) / "ops" / "triton"
+    found = (triton / "unified_attention.py").is_file() or (triton / "unified_attention").is_dir()
+    return "ROCM_AITER_UNIFIED_ATTN" if found else None
 
 
 def musa_capture_sizes(max_num_seqs):
@@ -189,7 +218,9 @@ class AceMusicFlashLoopLM(LMStages):
         if current_platform.is_rocm():
             architecture = AMD_ARCHITECTURE
             os.environ.setdefault("VLLM_USE_BREAKABLE_CUDAGRAPH", "1")
-            options["attention_backend"] = "ROCM_AITER_UNIFIED_ATTN"
+            backend = _rocm_attention_backend()
+            if backend is not None:
+                options["attention_backend"] = backend
         elif current_platform.is_cuda():
             if importlib.util.find_spec("flashinfer") is None:
                 # On Hopper and Blackwell (an RTX 50 series card too) vLLM picks FlashInfer's gated

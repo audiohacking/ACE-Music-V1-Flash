@@ -20,9 +20,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// The repository's name on both hubs; ACEMUSIC_MODEL_REPOSITORY names another.
-pub const REPOSITORY: &str = "ACE-Music/ACE-Music-V1-Flash";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
@@ -42,6 +39,15 @@ impl Source {
         [Source::HuggingFace, Source::ModelScope]
             .into_iter()
             .find(|source| source.name() == text)
+    }
+
+    /// The models' repository on this hub: the organization is named differently on each.
+    /// ACEMUSIC_MODEL_REPOSITORY names another.
+    pub fn repository(self) -> &'static str {
+        match self {
+            Source::HuggingFace => "ACE-Music/ACE-Music-V1-Flash",
+            Source::ModelScope => "ACEMusic/ACE-Music-V1-Flash",
+        }
     }
 
     /// The variable a token for this hub is read from.
@@ -114,7 +120,8 @@ impl Hub {
         Hub {
             source,
             endpoint: endpoint.trim_end_matches('/').to_string(),
-            repository: variable("ACEMUSIC_MODEL_REPOSITORY").unwrap_or_else(|| REPOSITORY.into()),
+            repository: variable("ACEMUSIC_MODEL_REPOSITORY")
+                .unwrap_or_else(|| source.repository().into()),
             token,
         }
     }
@@ -1196,6 +1203,19 @@ Connection: close
         );
         assert_eq!(proxy_server("socks=10.0.0.1:1080"), None);
         assert_eq!(proxy_server(""), None);
+    }
+
+    #[test]
+    fn each_hub_has_its_own_repository_name() {
+        // ModelScope's organization is ACEMusic; Hugging Face's name answers 404 there.
+        assert_eq!(
+            Source::HuggingFace.repository(),
+            "ACE-Music/ACE-Music-V1-Flash"
+        );
+        assert_eq!(
+            Source::ModelScope.repository(),
+            "ACEMusic/ACE-Music-V1-Flash"
+        );
     }
 
     fn hub(endpoint: String) -> Hub {

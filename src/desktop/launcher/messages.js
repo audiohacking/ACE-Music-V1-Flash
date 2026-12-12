@@ -32,9 +32,6 @@ const NATIVE_MESSAGES = [
     'and decoder on PyTorch, both from the ROCm build of PyTorch (torch 2.14.0+rocm10.1.0, CPython 3.14 x64), ' +
     'which the locked Windows resolution does not carry. Prepare that environment, then point ACEMUSIC_PYTHON ' +
     'at its interpreter; see the AMD GPU sections of docs/INSTALL.md.', 'error.amd_windows'],
-  ["Automatic setup installs the NVIDIA CUDA environment, but this computer's GPU is an AMD Radeon. " +
-    'Install the ROCm build of vLLM and the package into your own environment, then point ACEMUSIC_PYTHON ' +
-    'at its interpreter; see the AMD GPU sections of docs/INSTALL.md.', 'error.amd'],
   ['Automatic setup installs the NVIDIA CUDA environment, but no GPU was found: {looked}. With an AMD GPU ' +
     'the language model runs on the captured-graph runtime (--lm-backend nanovllm) and the audio models on ' +
     'the ROCm build of PyTorch: set ACEMUSIC_PYTHON to the interpreter that has PyTorch, then pass ' +

@@ -304,13 +304,33 @@ fn extras(os: &str, arch: &str) -> Result<Vec<&'static str>> {
 /// 3.13 x64 only; that is also the platform limit `pyproject.toml` declares for Windows.
 const MANAGED_PYTHON: &str = "3.13";
 
-/// What an AMD GPU means for automatic setup.
+/// The ROCm build of vLLM that setup installs for an AMD GPU on Linux, and its wheel index.
 ///
-/// Automatic setup installs the CUDA environment, which no AMD card can use. On Windows there
-/// is no vLLM build at all, so the language model runs on the captured-graph runtime
+/// This is the build docs/INSTALL.md names for the manual route. It brings its own ROCm
+/// PyTorch and AITER, so neither the CUDA packages of `uv.lock` nor a system ROCm is needed.
+const ROCM_VLLM: &str = "vllm==0.34.0rc1.dev1108+gf8b29fab4.rocm100";
+const ROCM_VLLM_INDEX: &str =
+    "https://wheels.vllm.ai/rocm/f8b29fab414884206460fe63b983ca34fc6e3e9b/rocm100/";
+/// The ROCm vLLM wheel is built for CPython 3.14 only.
+const ROCM_PYTHON: &str = "3.14";
+
+/// Where to turn when the automatic ROCm installation fails: the same environment by hand.
+const MANUAL_ROCM: &str = "Installing the ROCm environment failed. Run setup again to retry, or \
+     prepare the environment by hand as the AMD GPU section of docs/INSTALL.md shows and point \
+     ACEMUSIC_PYTHON at its interpreter; the program then uses it and skips setup";
+
+/// Whether setup prepares the ROCm environment instead of the locked CUDA one.
+fn rocm_setup(os: &str, vendor: Option<&str>) -> bool {
+    os == "linux" && vendor == Some("amd")
+}
+
+/// What an AMD GPU means for automatic setup on Windows.
+///
+/// On Linux an AMD GPU gets the ROCm vLLM environment (`rocm_setup`). On Windows there is no
+/// vLLM build at all, so the language model runs on the captured-graph runtime
 /// (`--lm-backend nanovllm`) with the ROCm build of PyTorch, whose Windows wheels are CPython
-/// 3.14 x64 — outside the locked Windows resolution. Neither combination can be prepared by
-/// `uv sync --frozen`, so setup stops before downloading several GB and names the two manual
+/// 3.14 x64 — outside the locked Windows resolution. That combination cannot be prepared by
+/// `uv sync --frozen`, so setup stops before downloading several GB and names the manual
 /// steps instead of reporting an environment that cannot start the card.
 fn refuse_cuda_for_amd(os: &str, vendor: Option<&str>) -> Result<()> {
     if vendor != Some("amd") {
@@ -326,11 +346,70 @@ fn refuse_cuda_for_amd(os: &str, vendor: Option<&str>) -> Result<()> {
              interpreter; see the AMD GPU sections of docs/INSTALL.md."
         );
     }
-    bail!(
-        "Automatic setup installs the NVIDIA CUDA environment, but this computer's GPU is an AMD \
-         Radeon. Install the ROCm build of vLLM and the package into your own environment, then \
-         point ACEMUSIC_PYTHON at its interpreter; see the AMD GPU sections of docs/INSTALL.md."
-    );
+    Ok(())
+}
+
+/// The C compiler Triton will use, chosen the way Triton chooses it: `CC`, else gcc, else clang.
+fn c_compiler() -> Option<PathBuf> {
+    if let Some(cc) = env::var_os("CC").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(cc));
+    }
+    let paths: Vec<PathBuf> = env::var_os("PATH")
+        .map(|paths| env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    ["gcc", "clang"].iter().find_map(|name| {
+        paths
+            .iter()
+            .map(|directory| directory.join(name))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// Stop before downloading anything when Triton could not build its kernels on this machine.
+///
+/// The language model's Linux kernels are Triton kernels (vLLM's), and
+/// Triton compiles a small C launcher with the system C compiler the first time a kernel runs.
+/// A desktop Linux install often has neither a compiler nor the C library headers, and the
+/// service then fails only after several GB were downloaded and the models were loading. The
+/// check compiles `#include <stdlib.h>` the way that launcher needs to.
+fn require_c_compiler() -> Result<()> {
+    const INSTALL: &str = "Install one, then run setup again: `sudo apt install gcc` on Ubuntu \
+         and Debian, `sudo dnf install gcc` on Fedora, `sudo pacman -S gcc` on Arch.";
+    let Some(compiler) = c_compiler() else {
+        bail!(
+            "No C compiler was found. The language model's kernels are built with Triton, which \
+             compiles a small C program with gcc or clang the first time it runs. {INSTALL}"
+        );
+    };
+    let mut probe = Command::new(&compiler);
+    quiet_console(&mut probe);
+    let child = probe
+        .args(["-fsyntax-only", "-x", "c", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let output = child.and_then(|mut child| {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(b"#include <stdlib.h>\nint main(void) { return 0; }\n")?;
+        }
+        child.wait_with_output()
+    });
+    match output {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => bail!(
+            "{} cannot compile a C program here: {}. The language model's kernels are built with \
+             Triton, which needs a C compiler and the C library headers. {INSTALL}",
+            compiler.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => bail!(
+            "{} could not be started ({error}). The language model's kernels are built with \
+             Triton, which needs a C compiler. {INSTALL}",
+            compiler.display()
+        ),
+    }
 }
 
 /// What a Moore Threads GPU means for automatic setup.
@@ -356,7 +435,16 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
     let extras = extras(env::consts::OS, env::consts::ARCH)?;
     let hardware = crate::hardware::detect();
     refuse_musa(hardware.musa().map(|gpu| gpu.name.as_str()))?;
-    refuse_cuda_for_amd(env::consts::OS, hardware.gpu().map(|gpu| gpu.vendor))?;
+    let vendor = hardware.gpu().map(|gpu| gpu.vendor);
+    refuse_cuda_for_amd(env::consts::OS, vendor)?;
+    let rocm = rocm_setup(env::consts::OS, vendor);
+    // The ROCm environment has the same backends as the Linux CUDA one; only where their
+    // packages come from differs, so it is checked for the same packages.
+    let extras = if rocm {
+        vec!["pytorch", "vllm"]
+    } else {
+        extras
+    };
     // The Windows and Linux environment is the CUDA one: several GB that only an NVIDIA
     // GPU can use. Check before downloading it on an AMD or GPU-less machine.
     if extras.contains(&"vllm") && hardware.gpus.is_empty() {
@@ -372,6 +460,11 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
              ACEMUSIC_PYTHON to the interpreter that has PyTorch, then pass --lm-backend \
              nanovllm. Other devices use the C++ backend from a source checkout."
         );
+    }
+    // Only the ROCm route is checked: it is the one verified to stop without a compiler, and
+    // the NVIDIA and macOS setups stay as they were.
+    if rocm {
+        require_c_compiler()?;
     }
     fs::create_dir_all(&root)?;
     let lock = fs::OpenOptions::new()
@@ -413,8 +506,36 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
     let project = directory.join("project");
     fs::create_dir_all(&project)?;
     tar::Archive::new(GzDecoder::new(ARCHIVE)).unpack(&project)?;
+    let python_version = if rocm { ROCM_PYTHON } else { MANAGED_PYTHON };
+    if rocm {
+        // The ROCm route of docs/INSTALL.md: an interpreter of the wheel's Python version,
+        // the ROCm vLLM build (with its ROCm PyTorch), then the locked packages without
+        // removing those two.
+        progress(&format!(
+            "Preparing Python {ROCM_PYTHON} and the ROCm build of vLLM for the AMD GPU…"
+        ));
+        let mut venv = Command::new(&uv);
+        isolate(&mut venv);
+        venv.args([
+            "venv",
+            "--clear",
+            "--python",
+            ROCM_PYTHON,
+            "--managed-python",
+        ])
+        .arg(environment(&root))
+        .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
+        .env("UV_PYTHON_DOWNLOADS", "automatic");
+        run(&mut venv, &mut progress)?;
+        let mut vllm = Command::new(&uv);
+        isolate(&mut vllm);
+        vllm.args(["pip", "install", "--python"])
+            .arg(interpreter(&environment(&root)))
+            .args([ROCM_VLLM, "--extra-index-url", ROCM_VLLM_INDEX]);
+        run(&mut vllm, &mut progress).context(MANUAL_ROCM)?;
+    }
     progress(&format!(
-        "Preparing Python {MANAGED_PYTHON} and the inference dependencies…"
+        "Preparing Python {python_version} and the inference dependencies…"
     ));
     let mut sync = Command::new(uv);
     isolate(&mut sync);
@@ -422,7 +543,7 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
         .args([
             "sync",
             "--python",
-            MANAGED_PYTHON,
+            python_version,
             "--managed-python",
             "--no-dev",
             "--no-editable",
@@ -430,16 +551,28 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
         .env("UV_PROJECT_ENVIRONMENT", environment(&root))
         .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
         .env("UV_PYTHON_DOWNLOADS", "automatic");
+    if rocm {
+        // Keep the ROCm vLLM and PyTorch installed above; the extras would replace them with
+        // the CUDA builds that uv.lock names.
+        sync.arg("--inexact");
+    }
     // Published clients install exactly the dependency set tested with their sources: the
     // packages and the URLs uv.lock names. --frozen takes them as they are. --locked would
     // first resolve again with the user's own uv configuration, and a PyPI mirror set as
     // the default index there (common in China) makes that resolution slow and then fails
     // it, because the lock names pypi.org. CI checks that uv.lock matches pyproject.toml.
     sync.arg("--frozen");
-    for extra in &extras {
-        sync.args(["--extra", extra]);
+    if !rocm {
+        for extra in &extras {
+            sync.args(["--extra", extra]);
+        }
     }
-    run(&mut sync, &mut progress)?;
+    let synced = run(&mut sync, &mut progress);
+    if rocm {
+        synced.context(MANUAL_ROCM)?;
+    } else {
+        synced?;
+    }
     let python = interpreter(&environment(&root));
     validate_python(&python, &directory, &extras)?;
     progress("Python environment verified.");
@@ -511,24 +644,34 @@ mod tests {
     }
 
     #[test]
-    fn an_amd_gpu_refuses_the_cuda_environment() {
-        // The managed environment is the CUDA one; an AMD card cannot use it, and the locked
-        // Windows resolution has no ROCm PyTorch. Setup must say so before downloading, naming
-        // the runtime that does work there.
+    fn an_amd_gpu_gets_rocm_on_linux_and_stops_on_windows() {
+        // The locked Windows resolution has no ROCm PyTorch, so setup must say so before
+        // downloading there, naming the runtime that does work. On Linux setup installs the
+        // ROCm build of vLLM instead of the CUDA environment.
         let windows = refuse_cuda_for_amd("windows", Some("amd"))
             .unwrap_err()
             .to_string();
         assert!(windows.contains("--lm-backend nanovllm"), "{windows}");
         assert!(windows.contains("ACEMUSIC_PYTHON"), "{windows}");
-        let linux = refuse_cuda_for_amd("linux", Some("amd"))
-            .unwrap_err()
-            .to_string();
-        assert!(linux.contains("ROCm"), "{linux}");
-        // NVIDIA, Apple silicon and an unknown vendor keep the automatic setup.
+        assert!(refuse_cuda_for_amd("linux", Some("amd")).is_ok());
+        assert!(rocm_setup("linux", Some("amd")));
+        assert!(!rocm_setup("windows", Some("amd")));
+        // NVIDIA, Apple silicon and an unknown vendor keep the locked environment.
         for vendor in [Some("nvidia"), Some("apple"), Some("intel"), None] {
             assert!(refuse_cuda_for_amd("windows", vendor).is_ok());
             assert!(refuse_cuda_for_amd("linux", vendor).is_ok());
+            assert!(!rocm_setup("linux", vendor));
         }
+    }
+
+    #[test]
+    fn the_rocm_vllm_build_is_the_one_install_md_names() {
+        // Setup and the manual route must install the same build; the doc is what users read.
+        let install = include_str!("../../../../docs/INSTALL.md");
+        let version = ROCM_VLLM.strip_prefix("vllm==").unwrap();
+        assert!(install.contains(version), "{version}");
+        assert!(install.contains(ROCM_VLLM_INDEX), "{ROCM_VLLM_INDEX}");
+        assert!(install.contains(&format!("--python {ROCM_PYTHON}")));
     }
 
     #[test]

@@ -81,7 +81,7 @@ acemusic download --models /path/to/models --source modelscope --precision int4
 | --- | --- |
 | Folders | With an NVIDIA GPU: the language model at the precision of the launch configuration (`lm`, `lm-int8` or `lm-int4`; a precision the repository does not hold is replaced as the service replaces it), `dit` and `decoder`. On Apple silicon: `lm`, `drafter`, `dit` and `decoder`. On an AMD GPU: `lm`, `dit` and `decoder` — the ROCm vLLM build reads `lm` on Linux, and the captured-graph runtime packs it to 4 bits itself on Windows. `--precision` asks for another language model. |
 | Hub | `--source huggingface`, `modelscope`, or `auto` (the default): Hugging Face when it answers within five seconds, else ModelScope. `HF_ENDPOINT` and `MODELSCOPE_DOMAIN` name mirrors. |
-| Repository | `ACE-Music/ACE-Music-V1-Flash` on both hubs; `ACEMUSIC_MODEL_REPOSITORY` names another. |
+| Repository | `ACE-Music/ACE-Music-V1-Flash` on Hugging Face and `ACEMusic/ACE-Music-V1-Flash` on ModelScope; `ACEMUSIC_MODEL_REPOSITORY` names another. |
 | Token | `HF_TOKEN`, or the token a Hugging Face login saved; `MODELSCOPE_API_TOKEN`. A private repository refuses a request without one. |
 | Folder | `--models`, else the saved models folder, else `$XDG_DATA_HOME/acemusic/models` (default `~/.local/share/acemusic/models`). |
 

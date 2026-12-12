@@ -90,7 +90,7 @@ acemusic download --models /path/to/models --source modelscope --precision int4
 | --- | --- |
 | 取得するフォルダー | NVIDIA GPU では、起動構成の精度に合う言語モデル（`lm`、`lm-int8`、`lm-int4`。リポジトリにない精度は、サービスと同じ規則で代替します）、`dit`、`decoder` を取得します。Apple silicon では `lm`、`drafter`、`dit`、`decoder` です。AMD GPU では `lm`、`dit`、`decoder` です。Linux の ROCm 版 vLLM は `lm` を読み込み、Windows のキャプチャしたグラフを使うランタイムは自ら 4 ビットにパックします。別の言語モデルを指定するには `--precision` を使います |
 | ハブ | `--source huggingface`、`modelscope`、`auto`（デフォルト）で指定します。自動選択では、Hugging Face が 5 秒以内に応答すればそちらを使い、応答しなければ ModelScope を使います。ミラーは `HF_ENDPOINT` と `MODELSCOPE_DOMAIN` で指定します |
-| リポジトリ | 両ハブとも `ACE-Music/ACE-Music-V1-Flash` です。別のリポジトリは `ACEMUSIC_MODEL_REPOSITORY` で指定します |
+| リポジトリ | Hugging Face では `ACE-Music/ACE-Music-V1-Flash`、ModelScope では `ACEMusic/ACE-Music-V1-Flash` です。別のリポジトリは `ACEMUSIC_MODEL_REPOSITORY` で指定します |
 | トークン | `HF_TOKEN` または Hugging Face へのログイン時に保存したトークンと、`MODELSCOPE_API_TOKEN` を使います。非公開リポジトリへのリクエストは、トークンがなければ拒否されます |
 | 保存先フォルダー | `--models`、保存済みのモデルフォルダー、`$XDG_DATA_HOME/acemusic/models`（デフォルトは `~/.local/share/acemusic/models`）の順に優先します |
 

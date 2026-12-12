@@ -41,18 +41,23 @@ existing interpreter: the executor and its core dependencies import and the back
 packages are installed. A working environment is marked ready and reused without running
 uv. An incomplete one is repaired by the normal installation.
 
-Step 3 installs the NVIDIA CUDA dependency set, so setup first looks at the detected GPU and
-stops on an AMD Radeon before downloading anything: neither ROCm PyTorch nor a Python 3.14
-build is in the locked Windows/Linux resolution, and on Windows there is no vLLM build at all.
-The message names `ACEMUSIC_PYTHON` and the runtime that does work there — the ROCm vLLM
-build on Linux, and `--lm-backend nanovllm` (the captured-graph language model) on Windows —
-with the DiT and decoder on the ROCm build of PyTorch in both cases. Prepare that environment
-once by hand ([AMD GPU on Windows](INSTALL.md#amd-gpu-on-windows) has the Windows steps; the
-Linux one is `uv pip install` of the ROCm vLLM wheel), set `ACEMUSIC_PYTHON` to its
+Step 3 installs the NVIDIA CUDA dependency set, except on a Linux machine whose GPU is an AMD
+card: there setup installs CPython 3.14, the ROCm build of vLLM that [INSTALL.md](INSTALL.md)
+names (it brings its ROCm PyTorch and AITER), then the locked packages with `--inexact` so the
+CUDA builds do not replace them. No system ROCm is needed; the language model worker points
+AITER at the ROCm SDK inside the PyTorch wheel. On Windows an AMD Radeon still stops setup
+before anything is downloaded: there is no vLLM build for Windows and the locked Windows
+resolution carries neither ROCm PyTorch nor Python 3.14. Prepare that environment once by hand
+([AMD GPU on Windows](INSTALL.md#amd-gpu-on-windows)), set `ACEMUSIC_PYTHON` to its
 interpreter, and both clients skip setup entirely and use it: `service start` hands the
 variable to the model processes, and a desktop program launched from a shell that sets it
-inherits the same choice. `acemusic setup` itself still reports the refusal, because it only
-ever prepares the managed environment.
+inherits the same choice. `acemusic setup` itself still reports the refusal there, because it
+only ever prepares the managed environment.
+
+For an AMD GPU on Linux, setup also stops before downloading when no C compiler can build a C
+file that includes `<stdlib.h>`: the language model's kernels are Triton kernels, and Triton compiles a
+small C launcher with `CC`, gcc or clang the first time one runs. `sudo apt install gcc`
+(Ubuntu, Debian) provides both the compiler and the C library headers.
 
 The desktop displays setup output until the service is available, then opens the
 normal music page. That page displays model loading, warmup and directory settings.
@@ -64,7 +69,7 @@ GPU drivers, enough memory, and a supported OS remain necessary.
 | Apple silicon macOS | MLX extra |
 | Windows x64 with NVIDIA GPU | vLLM extra, Windows Python 3.13/CUDA 13 package sources |
 | Linux x64 with NVIDIA GPU | PyTorch and vLLM extras |
-| Linux x64 with an AMD GPU | refused on purpose: install the ROCm vLLM wheel into your own environment and set `ACEMUSIC_PYTHON`; the language model then runs on `--lm-backend vllm` |
+| Linux x64 with an AMD GPU | CPython 3.14, the ROCm vLLM wheel (with its ROCm PyTorch), then the locked packages with `--inexact`; the language model runs on `--lm-backend vllm` |
 | Windows x64 with an AMD GPU | refused on purpose: prepare the ROCm environment and set `ACEMUSIC_PYTHON` ([AMD GPU on Windows](INSTALL.md#amd-gpu-on-windows)); the language model then runs on `--lm-backend nanovllm` |
 
 For ROCm on Linux, mixed MLX/PyTorch, or C++, follow the [backend guide](../acemusic/backend/README.md)
