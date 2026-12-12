@@ -141,6 +141,15 @@ impl App {
                 }
             }
         }
+        // Client-only: this service's readiness is its own decision — the engine
+        // never loads models here, and no engine fact may contradict that. The
+        // startup wait and the page both read this one value.
+        if acemusic::settings::read()["client_only"].as_bool().unwrap_or(false) {
+            let mut info = self.info.lock().unwrap();
+            if info["readiness"].as_str() != Some("client") {
+                info["readiness"] = json!("client");
+            }
+        }
     }
 
     /// A Retake reserves the next execution before its source has finished draining.
