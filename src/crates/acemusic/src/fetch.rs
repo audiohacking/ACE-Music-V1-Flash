@@ -377,10 +377,28 @@ fn parse_model_scope(listing: &Value) -> Vec<RemoteFile> {
         .collect()
 }
 
-/// The repository folders a configuration loads, given what the repository holds: the
-/// language model at the wanted precision or the nearest published one, the DiT and the
-/// audio decoder; on Apple silicon the full-precision language model and the draft model
-/// MLX decodes with.
+/// The language models MLX quantized ahead of time, one per width (`src/tools/quantize_lm_mlx.py`).
+pub const MLX_FOLDERS: [&str; 2] = ["lm-mlx-4bit", "lm-mlx-8bit"];
+
+/// The folder MLX quantized ahead of time for this precision, if it has one: 4 and 8 bits.
+/// At any other precision MLX loads the BF16 `lm`.
+pub fn mlx_folder(precision: Precision) -> Option<&'static str> {
+    match precision {
+        Precision::Int4 => Some(MLX_FOLDERS[0]),
+        Precision::Int8 => Some(MLX_FOLDERS[1]),
+        _ => None,
+    }
+}
+
+/// The language model MLX loads at this precision from `root`, as the executor chooses it:
+/// the folder quantized ahead of time when it is installed, otherwise `lm`.
+pub fn mlx_target(root: &Path, precision: Precision) -> PathBuf {
+    mlx_folder(precision)
+        .map(|name| root.join(name))
+        .filter(|folder| folder.join("config.json").is_file())
+        .unwrap_or_else(|| root.join("lm"))
+}
+
 /// The runtime whose folders a download fetches on this system.
 ///
 /// An AMD GPU on Linux samples the language model in vLLM, which reads a checkpoint
@@ -426,10 +444,21 @@ pub fn drafter_folder(
     }
 }
 
+/// The repository folders a configuration loads, given what the repository holds: the
+/// language model at the wanted precision or the nearest published one, the DiT and the
+/// audio decoder; on Apple silicon the language model MLX quantized ahead of time for the
+/// precision (`lm` at 16 bits, or when it is not published) and the draft model MLX
+/// decodes with.
 pub fn folders(runtime: Runtime, precision: Precision, remote: &[RemoteFile]) -> Vec<&'static str> {
     let published = |folder: &str| published(remote, folder);
     match runtime {
-        Runtime::Mlx => vec!["lm", "drafter", "dit", "decoder"],
+        Runtime::Mlx => {
+            // 1.1 GB at 4 bits and 2.1 GB at 8 bits, against 3.9 GB for `lm`.
+            let lm = mlx_folder(precision)
+                .filter(|folder| published(folder))
+                .unwrap_or("lm");
+            vec![lm, "drafter", "dit", "decoder"]
+        }
         // The captured-graph runtime packs the released checkpoint as it loads. Linux, where
         // vLLM samples instead, arrives here as `Runtime::Vllm` (`folder_runtime`).
         Runtime::Rocm => vec!["lm", "dit", "decoder"],
@@ -450,6 +479,7 @@ pub fn include_installed(folders: &mut Vec<&'static str>, remote: &[RemoteFile],
     let names = Precision::ALL
         .into_iter()
         .map(|precision| precision.directory())
+        .chain(MLX_FOLDERS)
         .chain(["drafter", "drafter-fp8", "drafter-mxfp8"]);
     for name in names {
         if !folders.contains(&name)
@@ -1001,6 +1031,7 @@ mod tests {
             "lm/config.json",
             "lm-int8/config.json",
             "lm-int4/config.json",
+            "lm-mlx-4bit/config.json",
             "drafter/config.json",
             "drafter-music/config.json",
             "dit/config.json",
@@ -1024,8 +1055,17 @@ mod tests {
             chosen(Runtime::Vllm, Precision::Mxfp8),
             ["lm-int4", "dit", "decoder"]
         );
+        // Apple silicon: the folder MLX quantized ahead of time, else `lm`.
         assert_eq!(
             chosen(Runtime::Mlx, Precision::Int4),
+            ["lm-mlx-4bit", "drafter", "dit", "decoder"]
+        );
+        assert_eq!(
+            chosen(Runtime::Mlx, Precision::Int8),
+            ["lm", "drafter", "dit", "decoder"]
+        );
+        assert_eq!(
+            chosen(Runtime::Mlx, Precision::Bf16),
             ["lm", "drafter", "dit", "decoder"]
         );
         // An AMD GPU: vLLM's quantized folder on Linux, the released one on Windows.
@@ -1046,7 +1086,7 @@ mod tests {
             ["lm", "dit", "decoder"]
         );
         let files = select(&remote, &["lm", "drafter"]);
-        // "lm" takes neither lm-int8 nor the README, "drafter" not drafter-music.
+        // "lm" takes neither lm-int8, lm-mlx-4bit nor the README, "drafter" not drafter-music.
         assert_eq!(
             files
                 .iter()

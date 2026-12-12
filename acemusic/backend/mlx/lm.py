@@ -6,6 +6,7 @@ from pathlib import Path
 
 from mlx_dspark.generate import _Streamer, eos_token_ids
 
+from .. import mlx_language_model
 from ...lm import contract
 from ...lm.loop_config import loop_depth
 from ...lm.stages import LMStages, Paused, serve
@@ -185,13 +186,24 @@ def main():
     """Start the resident MLX language model."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument(
+        "--models",
+        type=Path,
+        help="choose the language model in this models folder by ACEMUSIC_WEIGHT_BITS instead of --checkpoint",
+    )
     parser.add_argument("--drafter", type=Path, help="DSpark draft model")
     parser.add_argument("--draft-text", type=int, help="draft proposals per round for text tokens")
     parser.add_argument("--draft-music", type=int, help="draft proposals per round for music tokens")
     args = parser.parse_args()
+    checkpoint = args.checkpoint
+    if args.models is not None:
+        # The page's precision switch restarts this worker with another width and the same
+        # command, so the folder for that width is chosen here, at every start.
+        bits = int(os.environ.get("ACEMUSIC_WEIGHT_BITS", "4"))
+        checkpoint = mlx_language_model(args.models, bits, required=True)
     serve(
-        lambda: AceMusicFlashLoopLM(args.checkpoint, args.drafter, args.draft_text, args.draft_music),
-        args.checkpoint,
+        lambda: AceMusicFlashLoopLM(checkpoint, args.drafter, args.draft_text, args.draft_music),
+        checkpoint,
         backend="mlx",
     )
 

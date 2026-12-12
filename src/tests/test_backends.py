@@ -44,6 +44,23 @@ class BackendSelectionTest(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
+    def test_mlx_starts_from_the_folder_quantized_for_its_width(self):
+        """Without --target, MLX loads lm-mlx-4bit and the worker chooses again at each width."""
+        (self.models / "lm").rename(self.models / "lm-mlx-4bit")
+        commands = worker_commands(options(self.models, "--backend", "mlx", "--lm-backend", "mlx"))
+        self.assertEqual(value(commands["lm"], "--checkpoint"), str(self.models / "lm-mlx-4bit"))
+        self.assertEqual(value(commands["lm"], "--models"), str(self.models))
+        # A folder the user names is loaded as it is.
+        named = worker_commands(
+            options(self.models, "--backend", "mlx", "--lm-backend", "mlx", "--target", str(self.models / "lm-mlx-4bit"))
+        )
+        self.assertNotIn("--models", named["lm"])
+
+    def test_mlx_names_both_folders_when_neither_is_installed(self):
+        (self.models / "lm" / "config.json").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "lm-mlx-4bit or .*lm"):
+            worker_commands(options(self.models, "--backend", "mlx", "--lm-backend", "mlx"))
+
     def test_cpp_rejects_partial_refiner_source(self):
         """An incomplete set of refiner buffers is rejected before the C++ worker starts."""
         import numpy as np

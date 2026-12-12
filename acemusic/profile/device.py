@@ -9,7 +9,7 @@ import platform
 import subprocess
 import sys
 
-from ..backend import BITS_SCHEME, checkpoint_scheme, converted_drafter
+from ..backend import BITS_SCHEME, checkpoint_scheme, converted_drafter, mlx_language_model
 from ..backend.vllm_budget import budget as vllm_budget
 from ..host.logging_setup import get_logger
 from ..process import NO_WINDOW
@@ -304,6 +304,9 @@ def configuration(args, device, backend, bits):
     # A cpp route pairs with acemusic-lm; the frameworks' routes keep their own runtime.
     config.lm_backend = None if backend == "cpp" else "mlx" if backend == "mlx" else "vllm"
     config.target = args.target or args.models / "lm"
+    if backend == "mlx" and args.target is None and bits is not None:
+        # The folder the executor loads at this width: quantized ahead of time when installed.
+        config.target = mlx_language_model(args.models, bits)
     config.dit = args.dit or args.models / "dit"
     config.decoder = args.decoder or args.models / "decoder"
     env = {}

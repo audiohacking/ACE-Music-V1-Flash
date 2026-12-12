@@ -23,6 +23,8 @@ pub struct Inspection {
     pub exists: bool,
     /// Installed language-model precisions, as folders `lm`, `lm-int8`, ...
     pub precisions: Vec<Precision>,
+    /// Precisions with a language model MLX quantized ahead of time: `lm-mlx-4bit`, ...
+    pub mlx: Vec<Precision>,
     pub dit: bool,
     pub decoder: bool,
     pub drafter: bool,
@@ -39,6 +41,10 @@ pub fn inspect(folder: &Path, wanted: Option<Precision>) -> Inspection {
         .into_iter()
         .filter(|precision| has(precision.directory()))
         .collect();
+    let mlx: Vec<Precision> = Precision::ALL
+        .into_iter()
+        .filter(|precision| crate::fetch::mlx_folder(*precision).is_some_and(has))
+        .collect();
     let decoder = has("decoder");
     let dit = has("dit");
     let (loads, note) = match wanted {
@@ -51,8 +57,9 @@ pub fn inspect(folder: &Path, wanted: Option<Precision>) -> Inspection {
     Inspection {
         path: folder.to_string_lossy().into_owned(),
         exists: folder.is_dir(),
-        complete: !precisions.is_empty() && dit && decoder,
+        complete: (!precisions.is_empty() || !mlx.is_empty()) && dit && decoder,
         precisions,
+        mlx,
         dit,
         decoder,
         drafter: has("drafter"),
@@ -1085,5 +1092,19 @@ mod tests {
         prepare_roots(&request("models"), &writable).unwrap();
         assert!(!dir.join(".ace-music-write-test").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_mlx_language_model_completes_a_folder() {
+        let root = std::env::temp_dir().join(format!("acemusic-models-mlx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["lm-mlx-4bit", "dit", "decoder"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("config.json"), "{}").unwrap();
+        }
+        let found = inspect(&root, None);
+        assert!(found.complete && found.precisions.is_empty());
+        assert_eq!(found.mlx, vec![Precision::Int4]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

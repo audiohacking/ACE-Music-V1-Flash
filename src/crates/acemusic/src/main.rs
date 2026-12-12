@@ -80,7 +80,7 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
         None
     };
     let local_target = if runtime == Runtime::Mlx {
-        Some(root.join("lm"))
+        Some(fetch::mlx_target(&root, precision))
     } else {
         acemusic::plan::resolve_target(&root, precision).0
     };

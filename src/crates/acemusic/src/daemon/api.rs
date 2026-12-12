@@ -718,10 +718,15 @@ fn dispatch(
             };
             let models = expand("models")?;
             let audio = expand("audio")?;
-            for child in ["lm", "dit", "decoder"] {
-                if !models.join(child).is_dir() {
-                    bail!("The models directory must contain the lm, dit and decoder folders");
-                }
+            // A language model is `lm` or one of its quantized folders (a Mac may hold only
+            // `lm-mlx-4bit`).
+            let language_model = acemusic::plan::Precision::ALL
+                .into_iter()
+                .map(|precision| precision.directory())
+                .chain(acemusic::fetch::MLX_FOLDERS)
+                .any(|name| models.join(name).is_dir());
+            if !language_model || !models.join("dit").is_dir() || !models.join("decoder").is_dir() {
+                bail!("The models directory must contain the lm, dit and decoder folders");
             }
             if !app.current_group()?.is_empty() {
                 bail!("A song is being generated; change the directories when it has finished");

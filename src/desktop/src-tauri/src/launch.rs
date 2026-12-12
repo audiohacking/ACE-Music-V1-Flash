@@ -247,7 +247,8 @@ pub fn onboarding(running: bool) -> Value {
     let recommended = acemusic::plan::recommend(&hardware);
     let settings = acemusic::settings::read();
     let models = settings["models"].as_str().map(|folder| {
-        // MLX quantizes `lm` itself: no precision folder is looked for on Apple silicon.
+        // MLX takes its width from the page, not from a saved precision: the inspection
+        // reports its folders (`lm`, `lm-mlx-4bit`, ...) without a wanted one.
         let mlx = recommended
             .as_ref()
             .is_some_and(|plan| plan.runtime == acemusic::plan::Runtime::Mlx);
