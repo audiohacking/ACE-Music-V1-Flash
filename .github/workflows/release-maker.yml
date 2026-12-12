@@ -3,11 +3,14 @@ name: Ace-Music-Maker macOS release
 # The fork's own release: one macOS DMG, attached to a GitHub Release. Other platforms
 # stay with the upstream workflow (desktop.yml); this one is macOS only, on purpose.
 #
-# Signing is optional, as upstream: without the APPLE_* secrets the bundle comes out
-# ad-hoc signed, which runs locally after the usual "open anyway" — enough for a test
-# release. The app shares its models, settings and library with the original ACE Music
-# because the daemon's folders are fixed names under ~/.local/share and ~/.config,
-# independent of the product name.
+# Signing borrows audiohacking/h3-ws's macOS process (build/macos): ad-hoc signing
+# with hardened runtime and entitlements, in order and verified — that is what keeps
+# Gatekeeper from calling the app "damaged". A Developer ID (MACOS_SIGNING_IDENTITY
+# plus the APPLE_* secrets, as upstream) upgrades the same script to real signing;
+# notarization would be the next step for distribution beyond local use.
+# The app shares its models, settings and library with the original ACE Music because
+# the daemon's folders are fixed names under ~/.local/share and ~/.config, independent
+# of the product name.
 
 on:
   workflow_dispatch:
@@ -54,12 +57,38 @@ jobs:
       - name: Install the pinned Tauri CLI
         run: cargo install tauri-cli --version "=2.13.0" --locked
 
-      - name: Build the DMG
+      - name: Build the app and installer bundle
         run: >
           python src/tools/build_desktop.py
           --target aarch64-apple-darwin
           --cli-binary target/aarch64-apple-darwin/release/acemusic
           --bundles dmg
+
+      # The h3-ws process, borrowed from audiohacking/h3-ws: ad-hoc signing with
+      # hardened runtime and entitlements, in order (libraries, executables, bundle),
+      # verified — this is what keeps Gatekeeper from calling the app "damaged".
+      - name: Sign the app bundle
+        run: |
+          set -euo pipefail
+          app=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -1)
+          if [ -z "$app" ]; then echo "no .app was produced"; exit 1; fi
+          chmod +x build/macos/codesign.sh
+          ./build/macos/codesign.sh "$app"
+
+      - name: Package the signed app into the release DMG
+        run: |
+          set -euo pipefail
+          app=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -1)
+          version=$(python3 -c "import json;print(json.load(open('src/desktop/src-tauri/tauri.conf.json'))['version'])")
+          staging=$(mktemp -d)
+          ditto "$app" "$staging/$(basename "$app")"
+          ln -s /Applications "$staging/Applications"
+          mkdir -p dist
+          dmg="dist/Ace-Music-Maker_${version}_aarch64.dmg"
+          hdiutil create -volname "Ace-Music-Maker" -srcfolder "$staging" -ov -format UDZO "$dmg"
+          rm -rf "$staging"
+          codesign --verify --deep --strict "$app"
+          echo "DMG: $dmg"
 
       - name: Publish the release
         env:
@@ -68,7 +97,7 @@ jobs:
           PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
         run: |
           set -euo pipefail
-          dmg=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -type f | head -1)
+          dmg=$(find dist -name '*.dmg' -type f | head -1)
           if [ -z "$dmg" ]; then echo "no DMG was produced"; exit 1; fi
           flags=()
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
