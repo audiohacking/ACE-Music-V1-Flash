@@ -2,9 +2,20 @@
 //! installed across all of its model places, for a peer on the local network to copy
 //! from instead of downloading.
 use crate::plan::{self, Precision};
-use serde::Serialize;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::{Path, PathBuf}};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Inspection {
@@ -248,6 +259,456 @@ fn blob_hash(path: &Path) -> Option<String> {
     (name.len() == 64 && name.chars().all(|c| c.is_ascii_hexdigit())).then_some(name)
 }
 
+/// One path segment that can never escape its place: no `.`/`..`, no separators of
+/// either kind, no colon (drive/protocol), no control bytes, bounded length.
+fn safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 512
+        && segment != "."
+        && segment != ".."
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains(':')
+        && !segment.contains('\0')
+}
+
+/// A relative path made of safe segments; `allow_slashes` admits the multi-segment
+/// form (a file inside a repository), the single-component form is for names.
+fn safe_relative(part: &str, allow_slashes: bool) -> bool {
+    if part.is_empty()
+        || part.len() > 4096
+        || part.starts_with('/')
+        || part.starts_with('~')
+        || part.contains('\\')
+        || part.contains('\0')
+    {
+        return false;
+    }
+    part.split('/').all(safe_segment) && (allow_slashes || !part.contains('/'))
+}
+
+/// An item name: `org/repo` for the Hugging Face kind, one plain name for folders.
+fn item_safe(kind: &str, item: &str) -> bool {
+    match kind {
+        "hf" => {
+            let mut halves = item.split('/');
+            matches!(
+                (halves.next(), halves.next(), halves.next()),
+                (Some(org), Some(repo), None) if safe_segment(org) && safe_segment(repo)
+            )
+        }
+        _ => safe_relative(item, false),
+    }
+}
+
+/// Resolve a catalog selection to the file to serve. Every part is checked and the
+/// result must canonicalize inside its root, so a request can never walk out — not
+/// even through a symlinked snapshot.
+pub fn resolve_served(
+    kind: &str,
+    item: &str,
+    revision: Option<&str>,
+    file: &str,
+    roots: &Roots,
+) -> Option<PathBuf> {
+    if !item_safe(kind, item) || !safe_relative(file, true) {
+        return None;
+    }
+    match kind {
+        "hf" => {
+            let revision = revision.filter(|revision| safe_relative(revision, false))?;
+            let hub = roots.hf.as_deref()?;
+            let repo = hub.join(format!("models--{}", item.replace('/', "--")));
+            confined(repo.join("snapshots").join(revision).join(file), hub)
+        }
+        "models" => {
+            let dir = roots.models.as_deref()?;
+            confined(dir.join(item).join(file), dir)
+        }
+        "dir" => {
+            let dir = roots.extra.first()?;
+            confined(dir.join(item).join(file), dir)
+        }
+        _ => None,
+    }
+}
+
+/// The canonical path must exist and live inside the canonical root.
+fn confined(path: PathBuf, root: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let candidate = path.canonicalize().ok()?;
+    candidate.starts_with(&root).then_some(candidate)
+}
+
+/// One file a peer asks to receive: its catalog path, its size and — for Hugging
+/// Face cache files — the hash its blob name already carries.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CopyFile {
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CopyItem {
+    pub root: String,
+    pub item: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    pub files: Vec<CopyFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CopyRequest {
+    pub source: String,
+    #[serde(default)]
+    pub token: String,
+    pub items: Vec<CopyItem>,
+}
+
+#[derive(Default)]
+struct CopyProgress {
+    running: bool,
+    total_files: usize,
+    done_files: usize,
+    total_bytes: u64,
+    done_bytes: u64,
+    current: String,
+    errors: Vec<String>,
+}
+
+static COPY: OnceLock<Mutex<CopyProgress>> = OnceLock::new();
+static PARTS: AtomicUsize = AtomicUsize::new(0);
+
+fn progress() -> &'static Mutex<CopyProgress> {
+    COPY.get_or_init(Default::default)
+}
+
+/// The copy's progress, for the UI to poll: files and bytes done, what is being
+/// fetched now, and every error collected so far.
+pub fn status() -> Value {
+    let p = progress().lock().unwrap();
+    json!({
+        "running": p.running,
+        "total_files": p.total_files,
+        "done_files": p.done_files,
+        "total_bytes": p.total_bytes,
+        "done_bytes": p.done_bytes,
+        "current": p.current,
+        "errors": p.errors,
+    })
+}
+
+/// Start a copy on a background thread. One copy runs at a time: progress stays
+/// readable and no two copies race for the same destination.
+pub fn start(request: CopyRequest, roots: Roots) -> Result<()> {
+    {
+        let mut p = progress().lock().unwrap();
+        if p.running {
+            bail!("A model copy is already running");
+        }
+        p.total_files = request.items.iter().map(|item| item.files.len()).sum();
+        p.total_bytes = request
+            .items
+            .iter()
+            .flat_map(|item| item.files.iter())
+            .map(|file| file.size)
+            .sum();
+        p.done_files = 0;
+        p.done_bytes = 0;
+        p.current = String::new();
+        p.errors = Vec::new();
+        p.running = true;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("model-copy".into())
+        .spawn(move || {
+            let outcome = run_copy(&request, &roots);
+            let mut p = progress().lock().unwrap();
+            p.running = false;
+            if let Err(error) = outcome {
+                p.errors.push(error.to_string());
+            }
+        });
+    match spawned {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            progress().lock().unwrap().running = false;
+            Err(error.into())
+        }
+    }
+}
+
+fn run_copy(request: &CopyRequest, roots: &Roots) -> Result<()> {
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_per_read(Some(Duration::from_secs(600)))
+        .build()
+        .into();
+    let source = request.source.trim_end_matches('/').to_string();
+    for item in &request.items {
+        let label = match &item.revision {
+            Some(revision) => format!("{}/{}@{}", item.root, item.item, revision),
+            None => format!("{}/{}", item.root, item.item),
+        };
+        for file in &item.files {
+            match copy_one(&agent, &source, &request.token, item, file, &label, roots) {
+                Ok(Installed::Copied) => note_done(1, 0),
+                Ok(Installed::Skipped(size)) => note_done(1, size),
+                Err(message) => progress().lock().unwrap().errors.push(message),
+            }
+        }
+    }
+    Ok(())
+}
+
+enum Installed {
+    /// Copied; the bytes were counted while streaming.
+    Copied,
+    /// Already installed; its size counts now.
+    Skipped(u64),
+}
+
+fn note_done(files: usize, bytes: u64) {
+    let mut p = progress().lock().unwrap();
+    p.done_files += files;
+    p.done_bytes = p.done_bytes.saturating_add(bytes);
+    p.current = String::new();
+}
+
+/// Fetch one file, verify it and place it. Errors come back as strings: one bad
+/// file never stops the rest of the copy.
+fn copy_one(
+    agent: &ureq::Agent,
+    source: &str,
+    token: &str,
+    item: &CopyItem,
+    file: &CopyFile,
+    label: &str,
+    roots: &Roots,
+) -> std::result::Result<Installed, String> {
+    if !item_safe(&item.root, &item.item) || !safe_relative(&file.path, true) {
+        return Err(format!("{label}/{}: unsafe path", file.path));
+    }
+    if item
+        .revision
+        .as_deref()
+        .is_some_and(|revision| !safe_relative(revision, false))
+    {
+        return Err(format!("{label}: unsafe revision"));
+    }
+    // A blob named by its hash is verified by name; anything else skips on size.
+    if existing_destination(item, file, roots).is_some_and(|destination| installed(&destination, file))
+    {
+        return Ok(Installed::Skipped(file.size));
+    }
+    let mut url = format!(
+        "{source}/api/models/file?root={}&item={}",
+        percent_encoding::utf8_percent_encode(&item.root, percent_encoding::NON_ALPHANUMERIC),
+        percent_encoding::utf8_percent_encode(&item.item, percent_encoding::NON_ALPHANUMERIC)
+    );
+    if let Some(revision) = &item.revision {
+        url.push_str("&revision=");
+        url.push_str(
+            &percent_encoding::utf8_percent_encode(revision, percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        );
+    }
+    url.push_str("&file=");
+    url.push_str(
+        &percent_encoding::utf8_percent_encode(&file.path, percent_encoding::NON_ALPHANUMERIC)
+            .to_string(),
+    );
+    let mut request = agent.get(&url);
+    if !token.is_empty() {
+        request = request.header("x-acemusic-token", token);
+    }
+    let response = request
+        .call()
+        .map_err(|error| format!("{label}/{}: {error}", file.path))?;
+    if response.status() != 200 {
+        return Err(format!(
+            "{label}/{}: the peer answered {}",
+            file.path,
+            response.status()
+        ));
+    }
+    progress().lock().unwrap().current = format!("{label}/{}", file.path);
+
+    // Stream into a part file in the destination's own folder (the rename stays on
+    // one filesystem), hashing as it goes.
+    let stage = stage_directory(item, roots)
+        .ok_or_else(|| format!("{label}: this node has no place for {} files", item.root))?;
+    fs::create_dir_all(&stage)
+        .map_err(|error| format!("{label}: {}: {error}", stage.display()))?;
+    let part = stage.join(format!(
+        ".part-{}-{}",
+        std::process::id(),
+        PARTS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut reader = response.into_body().into_reader();
+    let mut out =
+        fs::File::create(&part).map_err(|error| format!("{label}: {}: {error}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    let mut written = 0u64;
+    let outcome: std::result::Result<(), String> = loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break Ok(()),
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+                if let Err(error) = out.write_all(&buffer[..read]) {
+                    break Err(format!("{label}: {}: {error}", part.display()));
+                }
+                written += read as u64;
+                let mut p = progress().lock().unwrap();
+                p.done_bytes = p.done_bytes.saturating_add(read as u64);
+            }
+            Err(error) => break Err(format!("{label}/{}: {error}", file.path)),
+        }
+    };
+    drop(out);
+    if let Err(message) = outcome {
+        let _ = fs::remove_file(&part);
+        let mut p = progress().lock().unwrap();
+        p.done_bytes = p.done_bytes.saturating_sub(written);
+        return Err(message);
+    }
+    let hash = format!("{:x}", hasher.finalize());
+    if let Some(expected) = file.sha256.as_deref().filter(|expected| *expected != hash) {
+        let _ = fs::remove_file(&part);
+        let mut p = progress().lock().unwrap();
+        p.done_bytes = p.done_bytes.saturating_sub(written);
+        return Err(format!(
+            "{label}/{}: hash mismatch (expected {expected}, got {hash})",
+            file.path
+        ));
+    }
+    if file.size > 0 && written != file.size {
+        let _ = fs::remove_file(&part);
+        let mut p = progress().lock().unwrap();
+        p.done_bytes = p.done_bytes.saturating_sub(written);
+        return Err(format!(
+            "{label}/{}: size mismatch (expected {}, got {written})",
+            file.path, file.size
+        ));
+    }
+    place(item, file, &hash, &part, roots).inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+        let mut p = progress().lock().unwrap();
+        p.done_bytes = p.done_bytes.saturating_sub(written);
+    })?;
+    Ok(Installed::Copied)
+}
+
+/// The folder a received file is staged in: the destination's own home, so placing
+/// it is a rename on one filesystem.
+fn stage_directory(item: &CopyItem, roots: &Roots) -> Option<PathBuf> {
+    match item.root.as_str() {
+        "hf" => {
+            let hub = roots.hf.as_deref()?;
+            Some(hub.join(format!("models--{}", item.item.replace('/', "--"))).join("blobs"))
+        }
+        "models" => roots.models.as_deref().map(|dir| dir.join(&item.item)),
+        "dir" => roots.extra.first().map(|dir| dir.join(&item.item)),
+        _ => None,
+    }
+}
+
+/// Where a file already installed would live — the skip check before downloading.
+fn existing_destination(item: &CopyItem, file: &CopyFile, roots: &Roots) -> Option<PathBuf> {
+    match item.root.as_str() {
+        "hf" => {
+            // Only a hash-named blob can be checked before downloading; the hash of
+            // anything else is not known until it arrives.
+            let sha = file.sha256.as_deref()?;
+            let hub = roots.hf.as_deref()?;
+            Some(
+                hub.join(format!("models--{}", item.item.replace('/', "--")))
+                    .join("blobs")
+                    .join(sha),
+            )
+        }
+        "models" => roots
+            .models
+            .as_deref()
+            .map(|dir| dir.join(&item.item).join(&file.path)),
+        "dir" => roots
+            .extra
+            .first()
+            .map(|dir| dir.join(&item.item).join(&file.path)),
+        _ => None,
+    }
+}
+
+fn installed(destination: &Path, file: &CopyFile) -> bool {
+    let Ok(metadata) = fs::metadata(destination) else {
+        return false;
+    };
+    metadata.is_file() && (file.size == 0 || metadata.len() == file.size)
+}
+
+/// Move the received part into place: an HF file becomes a blob named by its hash
+/// with a snapshot link, exactly the layout the engine already reads; the folder
+/// kinds mirror the sender's layout.
+fn place(
+    item: &CopyItem,
+    file: &CopyFile,
+    hash: &str,
+    part: &Path,
+    roots: &Roots,
+) -> std::result::Result<(), String> {
+    match item.root.as_str() {
+        "hf" => {
+            let hub = roots
+                .hf
+                .as_deref()
+                .ok_or("no Hugging Face cache folder on this node")?;
+            let repo = hub.join(format!("models--{}", item.item.replace('/', "--")));
+            let blob = repo.join("blobs").join(hash);
+            fs::rename(part, &blob)
+                .map_err(|error| format!("cannot place blob: {error}"))?;
+            if let Some(link) = item
+                .revision
+                .as_deref()
+                .map(|revision| repo.join("snapshots").join(revision).join(&file.path))
+                .filter(|link| !link.exists())
+            {
+                if let Some(parent) = link.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("cannot create snapshot folder: {error}"))?;
+                }
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(format!("../../blobs/{hash}"), &link)
+                    .map_err(|error| format!("cannot link snapshot: {error}"))?;
+                #[cfg(not(unix))]
+                fs::copy(&blob, &link)
+                    .map_err(|error| format!("cannot place snapshot copy: {error}"))?;
+            }
+            Ok(())
+        }
+        "models" | "dir" => {
+            let base = if item.root == "models" {
+                roots.models.as_deref()
+            } else {
+                roots.extra.first().map(|dir| dir.as_path())
+            }
+            .ok_or("this node has no folder of that kind")?;
+            let destination = base.join(&item.item).join(&file.path);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create folder: {error}"))?;
+            }
+            fs::rename(part, &destination)
+                .map_err(|error| format!("cannot place file: {error}"))?;
+            Ok(())
+        }
+        _ => Err("unknown root kind".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +831,141 @@ mod tests {
         });
         assert_eq!(empty["roots"].as_array().unwrap().len(), 0);
         assert_eq!(empty["bytes"], 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A pair of fake nodes: a hub cache with one real repository (blob, snapshot
+    /// link, nested plain file), a models folder and an extra tool folder.
+    fn fake_nodes(name: &str) -> (Roots, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("acemusic-transfer-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let hub = root.join("hub");
+        let models = root.join("models");
+        let extra = root.join("sheetsage2");
+        let repo = hub.join("models--m-a-p--SheetSage2");
+        fs::create_dir_all(repo.join("blobs")).unwrap();
+        fs::create_dir_all(repo.join("snapshots/rev1/sub")).unwrap();
+        fs::write(repo.join("blobs").join("a".repeat(64)), b"weights").unwrap();
+        fs::write(repo.join("snapshots/rev1/sub/nested.txt"), b"n").unwrap();
+        fs::create_dir_all(models.join("lm")).unwrap();
+        fs::write(models.join("lm/config.json"), "{}").unwrap();
+        fs::create_dir_all(extra.join("SheetSage2")).unwrap();
+        fs::write(extra.join("SheetSage2/model.bin"), b"m").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            repo.join("blobs").join("a".repeat(64)),
+            repo.join("snapshots/rev1/model.safetensors"),
+        )
+        .unwrap();
+        // The temp folder sits behind the /var -> /private/var symlink on macOS; the
+        // resolver canonicalizes, so roots and assertions share canonical paths.
+        let root = root.canonicalize().unwrap_or(root);
+        let roots = Roots {
+            hf: Some(root.join("hub")),
+            models: Some(root.join("models")),
+            extra: vec![root.join("sheetsage2")],
+        };
+        (roots, root)
+    }
+
+    #[test]
+    fn the_served_path_resolves_inside_its_root() {
+        let (roots, root) = fake_nodes("served");
+        let resolved = resolve_served("models", "lm", None, "config.json", &roots).unwrap();
+        assert!(resolved.starts_with(root.join("models")));
+        let nested =
+            resolve_served("hf", "m-a-p/SheetSage2", Some("rev1"), "sub/nested.txt", &roots)
+                .unwrap();
+        assert!(nested.starts_with(root.join("hub")));
+        let dir = resolve_served("dir", "SheetSage2", None, "model.bin", &roots).unwrap();
+        assert!(dir.starts_with(root.join("sheetsage2")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_link_serves_its_blob_inside_the_hub() {
+        let (roots, root) = fake_nodes("link");
+        let resolved =
+            resolve_served("hf", "m-a-p/SheetSage2", Some("rev1"), "model.safetensors", &roots)
+                .unwrap();
+        assert!(resolved.starts_with(root.join("hub")));
+        assert_eq!(fs::read(&resolved).unwrap(), b"weights");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_escape_route_is_refused() {
+        let (roots, root) = fake_nodes("escapes");
+        assert!(resolve_served("models", "lm", None, "../hub", &roots).is_none());
+        assert!(resolve_served("models", "../lm", None, "config.json", &roots).is_none());
+        assert!(resolve_served("models", "lm", None, "/etc/passwd", &roots).is_none());
+        assert!(resolve_served("models", "lm", None, "a/../../b", &roots).is_none());
+        assert!(resolve_served("hf", "m-a-p/SheetSage2", Some("../.."), "x", &roots).is_none());
+        assert!(resolve_served("hf", "onewhere", Some("rev1"), "x", &roots).is_none());
+        assert!(resolve_served("hf", "a/b/c", Some("rev1"), "x", &roots).is_none());
+        assert!(resolve_served("nope", "lm", None, "config.json", &roots).is_none());
+        assert!(resolve_served("models", "lm", None, "missing.json", &roots).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsafe_shapes_never_pass_the_guard() {
+        assert!(safe_relative("lm", false));
+        assert!(safe_relative("sub/nested.txt", true));
+        assert!(!safe_relative("sub/nested.txt", false));
+        assert!(!safe_relative("../x", true));
+        assert!(!safe_relative("a/../../b", true));
+        assert!(!safe_relative("/abs", true));
+        assert!(!safe_relative("a\\b", true));
+        assert!(!safe_relative("", true));
+        assert!(!safe_segment(".."));
+        assert!(!safe_segment(""));
+        assert!(item_safe("hf", "org/repo"));
+        assert!(!item_safe("hf", "onewhere"));
+        assert!(!item_safe("hf", "a/b/c"));
+        assert!(!item_safe("models", "a/b"));
+        assert!(item_safe("models", "lm"));
+    }
+
+    #[test]
+    fn staging_and_skip_check_mirror_the_sender_layout() {
+        let (roots, root) = fake_nodes("layout");
+        let mk_item = |root_kind: &str, name: &str| CopyItem {
+            root: root_kind.into(),
+            item: name.into(),
+            revision: Some("rev1".into()),
+            files: vec![],
+        };
+        let blob = root.join("hub/models--m-a-p--SheetSage2/blobs").join("a".repeat(64));
+        let hf = mk_item("hf", "m-a-p/SheetSage2");
+        assert_eq!(stage_directory(&hf, &roots).unwrap(), blob.parent().unwrap());
+        let with_sha = CopyFile {
+            path: "model.safetensors".into(),
+            size: 7,
+            sha256: Some("a".repeat(64)),
+        };
+        assert_eq!(existing_destination(&hf, &with_sha, &roots).unwrap(), blob);
+        assert!(installed(&blob, &with_sha));
+        let wrong_size = CopyFile { size: 8, ..with_sha.clone() };
+        assert!(!installed(&blob, &wrong_size));
+        let plain = CopyFile {
+            path: "model.bin".into(),
+            size: 1,
+            sha256: None,
+        };
+        let dir_item = mk_item("dir", "SheetSage2");
+        assert_eq!(
+            stage_directory(&dir_item, &roots).unwrap(),
+            root.join("sheetsage2/SheetSage2")
+        );
+        assert_eq!(
+            existing_destination(&dir_item, &plain, &roots).unwrap(),
+            root.join("sheetsage2/SheetSage2/model.bin")
+        );
+        let models_item = mk_item("models", "lm");
+        assert_eq!(stage_directory(&models_item, &roots).unwrap(), root.join("models/lm"));
         let _ = fs::remove_dir_all(&root);
     }
 }

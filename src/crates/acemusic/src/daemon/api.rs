@@ -280,6 +280,26 @@ async fn handler(
     }
 }
 
+/// The model places this node reads and serves: the Hugging Face cache, the app's
+/// models folder and the tool folders settings name.
+fn model_roots(app: &App) -> acemusic::models::Roots {
+    let models = app
+        .launch_options
+        .get("models")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let extra = acemusic::settings::read()
+        .get("sheetsage2")
+        .and_then(Value::as_str)
+        .map(|folder| vec![PathBuf::from(folder)])
+        .unwrap_or_default();
+    acemusic::models::Roots {
+        hf: acemusic::models::hf_hub_root(),
+        models,
+        extra,
+    }
+}
+
 fn dispatch(
     app: &Arc<App>,
     method: &str,
@@ -403,24 +423,38 @@ fn dispatch(
         },
         // What this node has installed, for a peer that wants to copy instead of
         // download: the Hugging Face cache, the app's models folder and the tool
-        // folders settings name. Listing only — copying is a separate, later step.
-        ("GET", "/api/models") => {
-            let models = app
-                .launch_options
-                .get("models")
-                .and_then(Value::as_str)
-                .map(std::path::PathBuf::from);
-            let extra = acemusic::settings::read()
-                .get("sheetsage2")
-                .and_then(Value::as_str)
-                .map(|folder| vec![std::path::PathBuf::from(folder)])
-                .unwrap_or_default();
-            json!(acemusic::models::catalog(&acemusic::models::Roots {
-                hf: acemusic::models::hf_hub_root(),
-                models,
-                extra,
-            }))
+        // folders settings name.
+        ("GET", "/api/models") => json!(acemusic::models::catalog(&model_roots(app))),
+        // Serve one catalogued file to a peer. The selection is checked part by part
+        // and must canonicalize inside its root — a request can never walk out.
+        ("GET", "/api/models/file") => {
+            let pick = |name: &str| query.get(name).map(String::as_str).unwrap_or("");
+            match acemusic::models::resolve_served(
+                pick("root"),
+                pick("item"),
+                query.get("revision").map(String::as_str),
+                pick("file"),
+                &model_roots(app),
+            ) {
+                Some(path) => return Ok(Reply::file(path, "application/octet-stream", false)),
+                None => return Ok(Reply::http_error(404)),
+            }
         }
+        // Copy selected files from a peer node: a background fetch whose bytes are
+        // hash-verified and placed into this node's own layouts. One copy at a time.
+        ("POST", "/api/models/copy") => {
+            let request: acemusic::models::CopyRequest =
+                serde_json::from_slice(body).context("the copy request must be JSON")?;
+            if !request.source.starts_with("http://") && !request.source.starts_with("https://") {
+                bail!("source must be an http address");
+            }
+            if request.items.is_empty() {
+                bail!("Nothing was selected");
+            }
+            acemusic::models::start(request, model_roots(app))?;
+            acemusic::models::status()
+        }
+        ("GET", "/api/models/copy") => acemusic::models::status(),
         ("GET", "/api/service/config") => {
             // Keep /api/info's existing contract intact. This read-only endpoint
             // exposes launch options and current precision for CLI reuse checks.
