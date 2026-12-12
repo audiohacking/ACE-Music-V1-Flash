@@ -1,6 +1,6 @@
 //! HTTP compatibility adapter. Blocking storage/model work never blocks Tokio's IO threads.
 use super::{
-    App, new_id, saved_settings, valid_id,
+    App, new_id, remote, saved_settings, valid_id,
     web_files::{page_version, static_file},
     write_settings,
 };
@@ -455,6 +455,14 @@ fn dispatch(
             acemusic::models::status()
         }
         ("GET", "/api/models/copy") => acemusic::models::status(),
+        // Remote generation: ask a peer on the local network to generate, follow its
+        // job and import the finished song. The peer runs its own engine as always;
+        // the import lands as an ordinary uploaded song this library can cover.
+        ("POST", "/api/remote/generate") => {
+            remote::start(app.clone(), data)?;
+            remote::status()
+        }
+        ("GET", "/api/remote/generate") => remote::status(),
         ("GET", "/api/service/config") => {
             // Keep /api/info's existing contract intact. This read-only endpoint
             // exposes launch options and current precision for CLI reuse checks.

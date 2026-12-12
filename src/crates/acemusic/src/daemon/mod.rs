@@ -6,6 +6,7 @@ mod launch;
 mod library;
 mod profile;
 mod proxy;
+mod remote;
 mod store;
 mod web_files;
 #[cfg(windows)]
