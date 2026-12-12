@@ -278,7 +278,7 @@ fn dispatch(
             download: None,
         });
     }
-    if !matches!(method, "GET" | "POST") {
+    if !matches!(method, "GET" | "POST" | "DELETE") {
         bail!("Not found");
     }
     let data = if method == "POST" && !path.ends_with("/cover") && path != "/api/library/upload" {
@@ -855,7 +855,8 @@ fn session_route(
             if job.samples == 0 {
                 bail!("This version has no audio yet");
             }
-            app.engine().call("stems", json!({"id": id}))?
+            // The engine slices the committed recording by "samples", as export/pcm/score do.
+            app.engine().call("stems", json!({"id": id, "samples": job.samples}))?
         }
         ("GET", "stems") => {
             // Serve one cached stem wav; the name is restricted to file-safe characters.
