@@ -36,8 +36,8 @@
   <header class="top">
     <div class="brand"><img src="/logo.jpg" alt="" width="30" height="30"><strong>ACE Music</strong><span class="edition">v1 Flash</span></div>
     <nav class="top-nav" aria-label="Sections">
-      <button type="button" id="nav-song" class="nav-action" data-dialog="song-dialog" data-i18n="nav.song">歌曲</button>
-      <button type="button" id="nav-score" class="nav-action" data-dialog="score-dialog" data-i18n="nav.score">乐谱</button>
+      <button type="button" id="nav-generate" class="nav-action" data-panel="compose" data-i18n="nav.generate">生成</button>
+      <button type="button" id="nav-library" class="nav-action" data-panel="history" data-i18n="nav.library">曲库</button>
       <button type="button" id="nav-settings" class="nav-action" data-dialog="settings-dialog" data-i18n="nav.settings">设置</button>
     </nav>
     <details class="model" id="model-chip" data-state="connecting">
@@ -301,6 +301,7 @@
       <section id="launch-settings" hidden>
         <h3 data-i18n="settings.launch">模型运行方式</h3>
         <p id="launch-device" class="hint"></p>
+        <p id="launch-mlx-note" class="hint" hidden data-i18n="settings.apple_precision"></p>
         <label><span data-i18n="settings.loop_depth">核心循环次数</span>
           <select id="launch-loop-depth"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
         <label class="choice"><input type="radio" name="launch-mode" value="auto"><span><span data-i18n="settings.launch.auto">使用推荐配置</span><small id="launch-recommended"></small></span></label>

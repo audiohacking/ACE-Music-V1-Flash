@@ -126,14 +126,6 @@ function showScoreActions() {
   $("song-score").disabled=!active||active.status!=="complete";
   showGenerate();
 }
-// The top bar's song and score buttons open the active song's surfaces: with no song open
-// they are disabled rather than leading to an empty dialog.
-function showNav() {
-  for(const id of ["nav-song","nav-score"]) {
-    $(id).disabled=!active;
-    $(id).title=active?"":t("nav.need_song");
-  }
-}
 // With a reference song, the cover waits for that song's score — unless it only lends its
 // style, which needs no score. Running songs never block Generate: submitting while they
 // run adds another song to the queue, and the strip in the library shows what is running.
@@ -708,7 +700,6 @@ function resetSongView() {
   $("download-box").hidden=true;
   showAudio("paused",0,0);
   $("song-dialog").close();
-  showNav();
 }
 
 // The queue strip: what generates now and what waits behind it, from the service's own
@@ -1050,7 +1041,6 @@ function openVersion(version, fresh=false, dialog=false) {
   submitted=fresh?performance.now():0;
   changeState(version.status);
   $("reuse-inputs").disabled=false;
-  showNav();
   watch(version,++epoch);
   if(dialog) openSongDialog();
 }
@@ -1415,7 +1405,6 @@ function renderText() {
   showLyrics();
   showCollections();
   showStrength();
-  showNav();
   if(mode==="live") loadHistory();
 }
 $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
@@ -1440,7 +1429,6 @@ try {
       const version=await (await api(`/api/sessions/${session}`)).json();
       openVersion(version);
     }
-    showNav();
   } else {
     // Retire the original local preview address without touching its sessions.
     if (window.location.hostname === "127.0.0.1" && window.location.port === "18765") {
@@ -1710,7 +1698,7 @@ $("song-dialog-close").onclick=()=>$("song-dialog").close();
 $("score-dialog-close").onclick=()=>$("score-dialog").close();
 for(const button of document.querySelectorAll(".nav-action")) {
   button.onclick=()=>{
-    if(button.dataset.dialog==="score-dialog") openScoreDialog();
+    if(button.dataset.panel) $(button.dataset.panel+"-pane").scrollIntoView({behavior:"smooth",block:"start"});
     else $(button.dataset.dialog).showModal();
   };
 }
@@ -1753,6 +1741,8 @@ const showLaunch=(found)=>{
     ...LAUNCH_SWITCHES.filter((name)=>plan[name]).map((name)=>t(`settings.${name}.short`))];
   $("launch-precision").closest("label").hidden=mlx;
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).closest("label").hidden=mlx; });
+  // Where the precision lives on this runtime, so the dialog never looks like it hides it.
+  $("launch-mlx-note").hidden=!mlx;
   $("launch-recommended").textContent=parts.join(" · ");
   const manual=found.mode==="manual";
   document.querySelector(`input[name="launch-mode"][value="${manual?"manual":"auto"}"]`).checked=true;
