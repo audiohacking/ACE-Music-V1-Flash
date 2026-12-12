@@ -16,10 +16,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to create or update (v*)
+        description: Release tag to create or update (v*). No default — a manual run
+          must name its tag, so it can never silently rebuild an old release.
         type: string
         required: true
-        default: v0.1.0-maker.1
       prerelease:
         description: Mark the release as a pre-release
         type: boolean
