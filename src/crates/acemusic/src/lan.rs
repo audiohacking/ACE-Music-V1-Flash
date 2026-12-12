@@ -276,6 +276,79 @@ pub fn fresh_token() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Manual peers from settings: nodes the user named by address when discovery cannot
+/// reach them. They appear beside beacon peers, under a "manual:" id whose pairing
+/// token lives in the same store; a beacon peer at the same address supersedes the
+/// manual entry, because a heard node proves more than a typed one.
+pub fn merge_manual(peers: Vec<Value>, saved: &Value) -> Vec<Value> {
+    let Some(list) = saved.get("manual_peers").and_then(Value::as_array) else {
+        return peers;
+    };
+    let mut merged = peers;
+    for entry in list {
+        let Some(address) = entry.get("address").and_then(Value::as_str) else {
+            continue;
+        };
+        let port = entry
+            .get("port")
+            .and_then(Value::as_u64)
+            .filter(|port| *port > 0)
+            .unwrap_or(crate::address::DEFAULT_PORT as u64);
+        let covered = merged
+            .iter()
+            .any(|peer| peer["address"] == address && peer["port"] == port);
+        if covered {
+            continue;
+        }
+        let id = format!("manual:{address}:{port}");
+        merged.push(json!({
+            "id": id,
+            "name": entry.get("name").and_then(Value::as_str).unwrap_or(address),
+            "address": address,
+            "port": port,
+            "mem_gib": 0,
+            "ver": "",
+            "lan": true,
+            "manual": true,
+            "seen_secs": 0,
+        }));
+    }
+    merged
+}
+
+/// Check a manual-peer entry: a bare host (no scheme, no slashes), a port in the
+/// registered range or the default, and an optional short name.
+pub fn checked_manual(data: &Value) -> Result<Value, String> {
+    let address = data
+        .get("address")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if address.is_empty()
+        || address.len() > 253
+        || !address.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err("address must be a host name or IP".into());
+    }
+    let port = match data.get("port").filter(|value| !value.is_null()) {
+        None => crate::address::DEFAULT_PORT as u64,
+        Some(value) => value
+            .as_u64()
+            .filter(|port| (1024..=65535).contains(port))
+            .ok_or("port must be between 1024 and 65535")?,
+    };
+    let name = data
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>();
+    Ok(json!({"address": address, "port": port, "name": name}))
+}
+
 /// Whether a request from `remote_loopback` may reach the API. Loopback clients are
 /// the machine's own UI and CLI and never need a token; a request from elsewhere on
 /// the network must present the node's token. With no token set, remote requests are
@@ -333,7 +406,13 @@ pub fn spawn(node: Node) -> Option<Arc<Lan>> {
         })
         .ok()?;
     let destination = (GROUP, port);
+    // Some routers and Wi-Fi access points filter multicast; the local-subnet
+    // broadcast carries the same hello to the whole segment. Both obey the same
+    // local-network permission, and neither is answered by anything that is not an
+    // ACE Music node.
+    let broadcast = (Ipv4Addr::BROADCAST, port);
     let _ = socket.send_to(&packet, destination);
+    let _ = socket.send_to(&packet, broadcast);
     let table = Arc::clone(&lan);
     std::thread::Builder::new()
         .name("lan-beacon".into())
@@ -357,6 +436,7 @@ pub fn spawn(node: Node) -> Option<Arc<Lan>> {
                 if last_hello.elapsed() >= HELLO_EVERY {
                     // A missed hello only delays discovery; the next one follows.
                     let _ = socket.send_to(&packet, destination);
+                    let _ = socket.send_to(&packet, broadcast);
                     last_hello = Instant::now();
                 }
             }
@@ -544,5 +624,41 @@ mod tests {
         let peers = lan.view(now);
         assert_eq!(peers[0]["lan"], true);
         assert_eq!(lan.self_view()["lan"], false);
+    }
+
+    #[test]
+    fn manual_peers_join_the_list_and_yield_to_heard_ones() {
+        let saved = json!({"manual_peers": [
+            {"address": "192.168.1.20", "port": 23765, "name": "Studio"},
+            {"address": "192.168.1.20", "port": 23766},
+            {"address": "10.0.0.5"}
+        ]});
+        let heard = vec![json!({"id": "uuid-a", "address": "192.168.1.20", "port": 23765})];
+        let merged = merge_manual(heard, &saved);
+        // The heard node at 192.168.1.20:23765 supersedes that exact manual entry;
+        // the different port and the other host still join.
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0]["id"], "uuid-a");
+        assert_eq!(merged[1]["id"], "manual:192.168.1.20:23766");
+        assert_eq!(merged[2]["id"], "manual:10.0.0.5:23765");
+        assert_eq!(merged[2]["manual"], true);
+        assert_eq!(merged[2]["lan"], true);
+        assert!(merge_manual(vec![], &json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_manual_entry_is_checked_before_it_is_saved() {
+        let ok =
+            checked_manual(&json!({"address": "192.168.1.20", "port": 23780, "name": "Studio"}))
+                .unwrap();
+        assert_eq!(ok["address"], "192.168.1.20");
+        assert_eq!(ok["port"], 23780);
+        let default_port = checked_manual(&json!({"address": "mac.local"})).unwrap();
+        assert_eq!(default_port["port"], 23765);
+        assert!(checked_manual(&json!({"address": "http://192.168.1.20"})).is_err());
+        assert!(checked_manual(&json!({"address": "192.168.1.20:23765"})).is_err());
+        assert!(checked_manual(&json!({"address": ""})).is_err());
+        assert!(checked_manual(&json!({"address": "mac.local", "port": 80})).is_err());
+        assert!(checked_manual(&json!({"address": "mac.local", "port": "x"})).is_err());
     }
 }

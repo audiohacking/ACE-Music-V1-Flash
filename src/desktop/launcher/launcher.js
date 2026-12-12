@@ -400,7 +400,11 @@ async function peerScan() {
   const peers = state.peers || [];
   $('peer-count').textContent = peers.length ? t('peer.count', { count: peers.length }) : '';
   $('peer-recommended').hidden = peers.length === 0;
-  if (!peers.length) {
+  if (!state.enabled) {
+    // The beacon could not start here — say so instead of pretending the network is
+    // empty; the manual address below still works.
+    list.append(element('p', 'dim', t('peer.discovery_off')));
+  } else if (!peers.length) {
     list.append(element('p', 'dim', t('peer.none')));
   }
   for (const peer of peers) {
@@ -455,13 +459,16 @@ function renderPeerModels(catalog) {
   if (!roots.length) box.append(element('p', 'dim', t('peer.empty')));
   for (const root of roots) {
     for (const item of root.items || []) {
+      // The copy endpoint takes {root, item, revision, files}; the catalog calls the
+      // item "name" and keeps the root at the root level — map between the shapes.
+      const selection = { root: root.kind, item: item.name, revision: item.revision ?? null, files: item.files || [] };
       const row = element('label', 'peer-item');
       const check = element('input');
       check.type = 'checkbox';
       check.checked = true;
-      peerSelected.add(item);
+      peerSelected.add(selection);
       check.onchange = () => {
-        if (check.checked) peerSelected.add(item); else peerSelected.delete(item);
+        if (check.checked) peerSelected.add(selection); else peerSelected.delete(selection);
         $('peer-copy').disabled = peerSelected.size === 0;
       };
       row.append(check, element('span', 'grow', item.name), element('small', '', amount(item.bytes || 0)));

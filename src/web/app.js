@@ -1852,8 +1852,17 @@ async function refreshNearby(){
   let info;
   try{ info=await (await api("/api/nearby")).json(); }catch{ return; }
   const strip=$("nearby");
-  strip.hidden=!info.enabled;
-  if(!info.enabled) return;
+  const heard=info.peers||[];
+  strip.hidden=!info.enabled&&!heard.length;
+  if(!info.enabled){
+    // The beacon could not start here — say so instead of hiding the fact that the
+    // feature exists; the manual path (setup) and settings still apply.
+    $("nearby-chips").replaceChildren();
+    const hint=document.createElement("span");
+    hint.textContent=t("nearby.off");
+    $("nearby-chips").append(hint);
+    return;
+  }
   peersById={};
   for(const peer of info.peers||[]) peersById[peer.id]=peer;
   const chips=$("nearby-chips");
@@ -1983,12 +1992,15 @@ function renderModelsCatalog(catalog){
     heading.textContent=root.kind==="hf"?"Hugging Face":root.kind==="models"?"ACE Music":root.path;
     list.append(heading);
     for(const item of root.items||[]){
+      // The copy endpoint takes {root, item, revision, files}; the catalog calls the
+      // item "name" and keeps the root at the root level — map between the shapes.
+      const selection={root:root.kind,item:item.name,revision:item.revision??null,files:item.files||[]};
       const row=document.createElement("label");
       row.className="models-item";
       const box=document.createElement("input");
       box.type="checkbox";
       box.onchange=()=>{
-        if(box.checked) modelsSelected.add(item); else modelsSelected.delete(item);
+        if(box.checked) modelsSelected.add(selection); else modelsSelected.delete(selection);
         $("models-copy").disabled=modelsSelected.size===0||copyTimer!==null;
       };
       const name=document.createElement("span");
