@@ -7,7 +7,12 @@ name: Token probe (temporary)
 # and create a release (the exact failing operation). Every artifact it creates is
 # deleted again in the same run.
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  # Tag trigger so the probe can run from a feature branch without the workflow
+  # living on the default branch (gh dispatch resolves file names against main).
+  push:
+    tags: ['probe-*']
 
 permissions:
   contents: write
