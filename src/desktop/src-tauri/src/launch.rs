@@ -262,6 +262,9 @@ pub fn onboarding(running: bool) -> Value {
         "running": running,
         "hardware": hardware,
         "recommended": recommended,
+        // Where the service would put models when nothing is saved: the setup page
+        // offers it instead of an empty field, so a copy has somewhere to go.
+        "default_models": default_models_folder(),
         "settings": {
             "models": settings["models"],
             "launch": settings["launch"],
@@ -270,6 +273,23 @@ pub fn onboarding(running: bool) -> Value {
         },
         "models": models,
     })
+}
+
+/// The models folder the service would use when nothing is saved — the same
+/// resolution the service applies, so the setup field and the daemon agree.
+fn default_models_folder() -> String {
+    let base = std::env::var("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .unwrap_or_default();
+            std::path::PathBuf::from(home).join(".local/share")
+        });
+    base.join("acemusic")
+        .join("models")
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub use acemusic::settings::checked_launch;

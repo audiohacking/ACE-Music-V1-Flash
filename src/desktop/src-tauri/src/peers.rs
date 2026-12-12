@@ -41,6 +41,16 @@ pub fn peer_catalog(source: String, token: String) -> Result<Value, String> {
 /// hash. One copy at a time, like the service's own.
 #[tauri::command]
 pub fn peer_copy(source: String, token: String, items: Value, path: String) -> Result<Value, String> {
+    // An empty or relative folder once resolved against the app's working directory
+    // — a copy into whatever that happened to be. The destination is absolute, or
+    // the copy does not start.
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("the models folder is not set — choose one before copying".into());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err(format!("the models folder must be an absolute path: {path}"));
+    }
     let items: Vec<models::CopyItem> =
         serde_json::from_value(items).map_err(|error| error.to_string())?;
     let roots = models::Roots {

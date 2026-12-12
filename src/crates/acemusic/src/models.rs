@@ -468,7 +468,49 @@ pub fn start(request: CopyRequest, roots: Roots) -> Result<()> {
     }
 }
 
+/// Fail before transferring anything when a destination cannot be written: every
+/// root the request needs is created when missing and probed, and any reason comes
+/// back with the full path instead of once per file.
+fn prepare_roots(request: &CopyRequest, roots: &Roots) -> Result<(), String> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    for item in &request.items {
+        let base = match item.root.as_str() {
+            "hf" => roots.hf.clone(),
+            "models" => roots.models.clone(),
+            "dir" => roots.extra.first().cloned(),
+            _ => None,
+        };
+        let Some(base) = base else {
+            return Err(format!(
+                "this node has no {} folder — set it in its settings",
+                item.root
+            ));
+        };
+        if !base.is_absolute() {
+            return Err(format!(
+                "the {} folder is not an absolute path: {}",
+                item.root,
+                base.display()
+            ));
+        }
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    for base in &bases {
+        fs::create_dir_all(base)
+            .map_err(|error| format!("cannot create {}: {error}", base.display()))?;
+        let probe = base.join(".ace-music-write-test");
+        fs::write(&probe, b"")
+            .map_err(|error| format!("cannot write to {}: {error}", base.display()))?;
+        let _ = fs::remove_file(&probe);
+    }
+    Ok(())
+}
+
 fn run_copy(request: &CopyRequest, roots: &Roots) -> Result<()> {
+    // Every destination is checked before a byte moves.
+    prepare_roots(request, roots).map_err(anyhow::Error::msg)?;
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_per_read(Some(Duration::from_secs(600)))
@@ -998,5 +1040,50 @@ mod tests {
         let models_item = mk_item("models", "lm");
         assert_eq!(stage_directory(&models_item, &roots).unwrap(), root.join("models/lm"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_is_refused_before_it_moves_when_the_destination_is_not_sane() {
+        let request = |kind: &str| CopyRequest {
+            source: "http://x".into(),
+            token: String::new(),
+            items: vec![CopyItem {
+                root: kind.into(),
+                item: "lm".into(),
+                revision: None,
+                files: vec![CopyFile {
+                    path: "config.json".into(),
+                    size: 1,
+                    sha256: None,
+                }],
+            }],
+        };
+        // A relative destination is refused outright — never again resolved against
+        // the working directory.
+        let relative = Roots {
+            hf: None,
+            models: Some(PathBuf::from("decoder")),
+            extra: vec![],
+        };
+        let error = prepare_roots(&request("models"), &relative).unwrap_err();
+        assert!(error.contains("absolute"), "{error}");
+        // A root kind this node has no folder for is refused with the kind named.
+        let empty = Roots {
+            hf: None,
+            models: Some(PathBuf::from("/tmp/whatever")),
+            extra: vec![],
+        };
+        let error = prepare_roots(&request("hf"), &empty).unwrap_err();
+        assert!(error.contains("hf"), "{error}");
+        // A writable absolute destination passes, and the probe leaves nothing.
+        let dir = std::env::temp_dir().join(format!("acemusic-prepare-{}", std::process::id()));
+        let writable = Roots {
+            hf: None,
+            models: Some(dir.clone()),
+            extra: vec![],
+        };
+        prepare_roots(&request("models"), &writable).unwrap();
+        assert!(!dir.join(".ace-music-write-test").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

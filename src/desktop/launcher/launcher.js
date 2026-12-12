@@ -494,6 +494,13 @@ $('peer-copy').onclick = () => peerCopyGo();
 async function peerCopyGo() {
   if (!peerSource || peerSelected.size === 0) return;
   const path = $('models').value.trim();
+  // An empty or relative folder once meant a copy into the app's working directory;
+  // the destination must be absolute, checked here and again natively.
+  if (!path || !(path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path))) {
+    $('peer-progress').hidden = false;
+    $('peer-status').textContent = t('peer.no_folder');
+    return;
+  }
   $('peer-copy').disabled = true;
   $('peer-progress').hidden = false;
   $('peer-errors').replaceChildren();
@@ -670,7 +677,7 @@ $('token').addEventListener('change', changed);
 async function showWizard() {
   onboarding = await invoke('onboarding_state');
   reached = 0;
-  $('models').value = onboarding.settings.models || '';
+  $('models').value = onboarding.settings.models || onboarding.default_models || '';
   $('choice-precision').hidden = mlx();
   $('choice-memory').hidden = mlx();
   fillPrecisions();

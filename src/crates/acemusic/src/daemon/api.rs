@@ -294,6 +294,7 @@ fn model_roots(app: &App) -> acemusic::models::Roots {
     let extra = acemusic::settings::read()
         .get("sheetsage2")
         .and_then(Value::as_str)
+        .filter(|folder| !folder.is_empty() && std::path::Path::new(folder).is_absolute())
         .map(|folder| vec![PathBuf::from(folder)])
         .unwrap_or_default();
     acemusic::models::Roots {
