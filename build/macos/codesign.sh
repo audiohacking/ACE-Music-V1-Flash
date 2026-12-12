@@ -75,7 +75,7 @@ if [ -d "$APP_PATH/Contents/Frameworks" ]; then
     find "$APP_PATH/Contents/Frameworks" -type f -perm -111 -print0 | while IFS= read -r -d '' binary; do
         sign_binary "$binary" || true
     done
-done
+fi
 
 echo ""
 echo "Step 2: Signing main executables (the app and the daemon sidecar)..."
