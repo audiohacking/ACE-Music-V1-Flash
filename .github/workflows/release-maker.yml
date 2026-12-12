@@ -64,30 +64,30 @@ jobs:
           --cli-binary target/aarch64-apple-darwin/release/acemusic
           --bundles dmg
 
-      # The h3-ws process, borrowed from audiohacking/h3-ws: ad-hoc signing with
-      # hardened runtime and entitlements, in order (libraries, executables, bundle),
-      # verified — this is what keeps Gatekeeper from calling the app "damaged".
-      - name: Sign the app bundle
+      # Tauri cleans the intermediate .app once the DMG exists, so the app comes back
+      # out of the DMG it just shipped in. The h3-ws process, borrowed from
+      # audiohacking/h3-ws: ad-hoc signing with hardened runtime and entitlements, in
+      # order (libraries, executables, bundle), verified — this is what keeps
+      # Gatekeeper from calling the app "damaged".
+      - name: Sign the app and package the release DMG
         run: |
           set -euo pipefail
-          app=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -1)
-          if [ -z "$app" ]; then echo "no .app was produced"; exit 1; fi
-          chmod +x build/macos/codesign.sh
-          ./build/macos/codesign.sh "$app"
-
-      - name: Package the signed app into the release DMG
-        run: |
-          set -euo pipefail
-          app=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -1)
+          tauri_dmg=$(find src/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -type f | head -1)
+          if [ -z "$tauri_dmg" ]; then echo "no DMG was produced"; exit 1; fi
+          mount=$(hdiutil attach -nobrowse "$tauri_dmg" | grep -o '/Volumes/.*$' | head -1)
+          app_path=$(find "$mount" -maxdepth 1 -name '*.app' -type d | head -1)
+          hdiutil detach "$mount" >/dev/null
+          if [ -z "$app_path" ]; then echo "no .app inside the DMG"; exit 1; fi
           version=$(python3 -c "import json;print(json.load(open('src/desktop/src-tauri/tauri.conf.json'))['version'])")
           staging=$(mktemp -d)
-          ditto "$app" "$staging/$(basename "$app")"
+          ditto "$app_path" "$staging/$(basename "$app_path")"
+          chmod +x build/macos/codesign.sh
+          ./build/macos/codesign.sh "$staging/$(basename "$app_path")"
           ln -s /Applications "$staging/Applications"
           mkdir -p dist
           dmg="dist/Ace-Music-Maker_${version}_aarch64.dmg"
           hdiutil create -volname "Ace-Music-Maker" -srcfolder "$staging" -ov -format UDZO "$dmg"
           rm -rf "$staging"
-          codesign --verify --deep --strict "$app"
           echo "DMG: $dmg"
 
       - name: Publish the release
