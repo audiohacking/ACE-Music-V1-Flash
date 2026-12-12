@@ -298,7 +298,7 @@ pub fn hostname() -> String {
     }
     #[cfg(windows)]
     {
-        if let Ok(name) = std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty()) {
+        if let Some(name) = std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty()) {
             return name;
         }
     }
