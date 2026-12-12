@@ -383,7 +383,7 @@ async function playSong(id) {
     if(active?.id===id) { await player.toggle(); return; }
     player.initialize().catch(()=>{});      // start the audio output inside the click
     autoplay=true;
-    openVersion(await (await api(`/api/sessions/${id}`)).json(),false,true);
+    openVersion(await (await api(`/api/sessions/${id}`)).json());
   } catch(e) { error(e.message); }
 }
 // The song before or after the current one, in the order the library shows.
@@ -1007,6 +1007,7 @@ function openVersion(version, fresh=false, dialog=false) {
   setDownloadFormat($("download-format").value);
   $("download-box").hidden=false;
   $("seed").textContent=t("now.seed",{seed:version.options.seed});
+  $("dock-song").textContent=version.song?.title||"";
   $("trace").replaceChildren();
   timeline=[]; firstAudio=undefined; windowDecoded=false;
   drawTimeline();
@@ -1085,7 +1086,7 @@ async function startSong(extra={}) {
     if(autoplay) player.initialize().catch(()=>{});
     const before=performance.now();
     const version=await (await api("/api/sessions",values)).json();
-    openVersion(version,true,true);
+    openVersion(version,true);
     submitted=before;
     loadHistory();       // a batch queues further songs; they are listed in the history
   } catch(err) { error(err.message); changeState(active?.status||"idle"); }
@@ -1476,7 +1477,7 @@ async function showSongScore() {
     if(!result||active?.id!==id) return;
     rawABC=result.abc;
     score.update(result.abc,true,false);
-    openScoreDialog();
+    focusScoreDock();
     error(t(result.source==="song"?"cover.own":"cover.ready",{took:result.transcribe_seconds}));
   } catch(e) { error(e.message); }
   finally { showScoreActions(); }
@@ -1489,8 +1490,8 @@ function showReference() {
   slot.dataset.filled=String(Boolean(reference));
   $("reference-picker").hidden=true;
   $("reference-clear").hidden=!reference;
-  $("output-choice").hidden=Boolean(reference);
-  $("cover-strength").hidden=!reference;
+  // Cover-process controls stay visible; the strength slider dims until a reference exists.
+  $("cover-strength").classList.toggle("idle",!reference);
   if(reference) $("reference-name").textContent=reference.title;
   else applyStatic(slot);
   if(!reference) $("reference-note").textContent="";
@@ -1630,7 +1631,7 @@ $("upload-file").onchange=async(e)=>{
     $("history-status").textContent="";
     loadHistory();
     autoplay=false;
-    openVersion(version,false,true);
+    openVersion(version);
   } catch(err) { $("history-status").textContent=serverText(err.message); }
   finally { $("upload-song").disabled=false; }
 };
@@ -1643,20 +1644,18 @@ function openSongDialog() {
   if(view==="roll") score.draw();
   if(view==="sheet") drawSheet();
 }
-function openScoreDialog() {
-  const dialog=$("score-dialog");
-  if(!dialog.open) dialog.showModal();
+// The score lives in the dock below the panes: focusing it scrolls there and redraws.
+function focusScoreDock() {
+  $("score-dock").scrollIntoView({behavior:"smooth",block:"nearest"});
   if(view==="roll") score.draw();
   if(view==="sheet") drawSheet();
 }
 $("song-dialog-close").onclick=()=>$("song-dialog").close();
-$("score-dialog-close").onclick=()=>$("score-dialog").close();
 for(const button of document.querySelectorAll(".nav-action")) {
   button.onclick=()=>{
     if(button.dataset.panel) $(button.dataset.panel+"-pane").scrollIntoView({behavior:"smooth",block:"start"});
-    else if(button.dataset.dialog==="song-dialog") openSongDialog();
-    else if(button.dataset.dialog==="score-dialog") openScoreDialog();
-    else $(button.dataset.dialog).showModal();
+    else if(button.dataset.dock) focusScoreDock();
+    else if(button.dataset.dialog) $(button.dataset.dialog).showModal();
   };
 }
 
