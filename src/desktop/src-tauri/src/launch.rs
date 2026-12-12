@@ -96,13 +96,13 @@ impl Launcher {
             .proxy(None)
             .build()
             .into();
-        match agent.get(self.url.join("api/info")?.as_str()).call() {
+        match agent.get(self.url.join("api/identity")?.as_str()).call() {
             Ok(mut response) => {
-                let info: Value = response.body_mut().read_json()?;
-                if !matches!(
-                    info["readiness"].as_str(),
-                    Some("cold" | "warming" | "ready" | "failed" | "profiling")
-                ) {
+                let identity: Value = response.body_mut().read_json()?;
+                // Recognition is by identity, never by readiness: a client-only
+                // service reports a readiness state no enumeration would know, and
+                // refusing it stranded the app with a perfectly good service running.
+                if identity["service"].as_str() != Some("acemusic") {
                     bail!("The selected port is occupied by an unrecognized service");
                 }
                 Ok(true)
@@ -382,10 +382,22 @@ mod tests {
 
     #[test]
     fn reuses_a_warming_service_without_installing_or_starting_another() {
-        let launcher = fixture(r#"{"readiness":"warming"}"#);
+        let launcher = fixture(r#"{"service":"acemusic","readiness":"warming"}"#);
         launcher.prepare().unwrap();
         assert!(launcher.progress.lock().unwrap().ready);
         // A service found running belongs to whoever started it: closing leaves it alone.
+        assert!(launcher.started.lock().unwrap().is_none());
+        assert!(!launcher.owns_service());
+    }
+
+    #[test]
+    fn a_client_only_service_is_recognized_and_reused() {
+        // Regression: the probe used to recognize a service by its readiness value,
+        // and a client-only service's "client" readiness made a perfectly good
+        // running service look unrecognized — the app refused to reuse it.
+        let launcher = fixture(r#"{"service":"acemusic","readiness":"client"}"#);
+        launcher.prepare().unwrap();
+        assert!(launcher.progress.lock().unwrap().ready);
         assert!(launcher.started.lock().unwrap().is_none());
         assert!(!launcher.owns_service());
     }
