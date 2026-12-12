@@ -322,13 +322,19 @@ pub fn for_gpu(total_bytes: u64, free_bytes: Option<u64>, family: Family) -> Pla
     }
 }
 
-/// The plan for an Apple silicon chip, from its name ("Apple M2", "Apple M5 Max").
+/// The plan for an Apple silicon chip, from its name ("Apple M2", "Apple M5 Max") and the
+/// machine's unified memory.
 ///
 /// What decides it is whether the audio models render a window faster than it plays. On an
 /// M2 a 768-frame window took 41 to 68 s in the DiT and 18 to 33 s in the decoder while the
 /// language model wrote, and 20.48 s of new audio arrived every 70 s or more. The Max and
 /// Ultra chips have several times its GPU; the bundled reference was streamed on an M5 Max.
-pub fn for_apple(chip: &str) -> Plan {
+///
+/// The precision is the largest the memory fits: bfloat16 from 32 GiB, 8-bit from 16 GiB,
+/// 4-bit below that. Measured on an M3 Ultra with 512 GiB, the same 30-second song took
+/// 17.8 s in bfloat16 against 16.5 s at 4 bits — where the memory allows it, quality is
+/// effectively free.
+pub fn for_apple(chip: &str, total_bytes: u64) -> Plan {
     let words: Vec<&str> = chip.split_whitespace().collect();
     let large = words.iter().any(|word| matches!(*word, "Max" | "Ultra"));
     let measured = if large {
@@ -347,6 +353,24 @@ pub fn for_apple(chip: &str) -> Plan {
     if !measured {
         notes.push("This configuration is an estimate; it has not been run on this chip.".into());
     }
+    // The largest precision this machine's memory fits. The footprints are estimates from
+    // the workers' measured peaks: the audio models hold about 9 GiB of weights and reach
+    // about 15 GiB together while rendering, and the language model adds roughly 1, 2 or
+    // 4 GiB packed at 4, 8 or 16 bits. Below 10 GiB there is nothing to choose between —
+    // small machines have always run 4-bit.
+    let gib = total_bytes as f64 / GIB as f64;
+    let (precision, downgrade) = if gib >= 32.0 {
+        (Precision::Bf16, None)
+    } else if gib >= 16.0 {
+        (Precision::Int8, Some(format!("{gib:.0} GiB of memory fits 8-bit but not bfloat16.")))
+    } else if gib >= 10.0 {
+        (Precision::Int4, Some(format!("{gib:.0} GiB of memory fits 4-bit only.")))
+    } else {
+        (Precision::Int4, None)
+    };
+    if let Some(note) = downgrade {
+        notes.push(note);
+    }
     Plan {
         runtime: Runtime::Mlx,
         supported: true,
@@ -355,8 +379,9 @@ pub fn for_apple(chip: &str) -> Plan {
         } else {
             "Apple silicon"
         },
-        // What MLX loads unless the page asks for another: 4-bit, quantized from `lm`.
-        precision: Precision::Int4,
+        // What MLX loads unless the page asks for another: the largest precision the
+        // memory fits, quantized from `lm` when it is not bfloat16.
+        precision,
         staged: !large,
         drafter: Drafter::Yes,
         low_vram: false,
@@ -496,7 +521,7 @@ pub fn recommend(hardware: &Hardware) -> Option<Plan> {
     let gpu = hardware.gpu()?;
     match gpu.vendor {
         "nvidia" => Some(for_gpu(gpu.total_bytes, gpu.free_bytes, gpu.family)),
-        "apple" => Some(for_apple(&gpu.name)),
+        "apple" => Some(for_apple(&gpu.name, gpu.total_bytes)),
         "amd" => Some(for_rocm(hardware.os, gpu.total_bytes, gpu.free_bytes)),
         // A Moore Threads card runs a MUSA environment the user prepares with pip, not the
         // locked CUDA one. No row is measured for it, so this returns nothing; the launcher
@@ -696,12 +721,35 @@ mod tests {
             ("Apple M2 Ultra", false, Basis::Estimate),
             ("Apple silicon", true, Basis::Estimate),
         ] {
-            let plan = for_apple(chip);
+            let plan = for_apple(chip, 16 * GIB as u64);
             assert_eq!((plan.staged, plan.basis), (staged, basis), "{chip}");
             assert_eq!(plan.runtime, Runtime::Mlx);
             assert!(!plan.low_vram && !plan.split_vocab && !plan.decoder_half);
         }
         assert_eq!(plan(10.0, Family::Ampere).runtime, Runtime::Vllm);
+    }
+
+    #[test]
+    fn apple_takes_the_largest_precision_the_memory_fits() {
+        // Measured on an M3 Ultra: bfloat16 costs about 8% of the time of 4 bits and the
+        // memory of a 512 GiB machine holds it with room to spare.
+        let ultra = for_apple("Apple M3 Ultra", 512 * GIB as u64);
+        assert_eq!(ultra.precision, Precision::Bf16);
+        assert!(ultra.notes.iter().all(|note| !note.contains("fits")));
+        let max = for_apple("Apple M2 Max", 32 * GIB as u64);
+        assert_eq!(max.precision, Precision::Bf16);
+        let tight = for_apple("Apple M2 Max", 24 * GIB as u64);
+        assert_eq!(tight.precision, Precision::Int8);
+        assert!(tight.notes.iter().any(|note| note.contains("fits 8-bit but not bfloat16")));
+        let sixteen = for_apple("Apple M2", 16 * GIB as u64);
+        assert_eq!(sixteen.precision, Precision::Int8);
+        let twelve = for_apple("Apple M2", 12 * GIB as u64);
+        assert_eq!(twelve.precision, Precision::Int4);
+        assert!(twelve.notes.iter().any(|note| note.contains("fits 4-bit only")));
+        let eight = for_apple("Apple M1", 8 * GIB as u64);
+        assert_eq!(eight.precision, Precision::Int4);
+        // Small machines have always run 4 bits; they are not told about a downgrade.
+        assert!(eight.notes.iter().all(|note| !note.contains("fits")));
     }
 
     #[test]

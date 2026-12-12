@@ -735,6 +735,7 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
                 .get_one::<String>("precision")
                 .and_then(|text| acemusic::plan::Precision::parse(text)),
             target: options.get_one::<String>("target").map(PathBuf::from),
+            explicit_bits: given("bits"),
             explicit_drafter: given("drafter"),
             music_drafter_target: saved["music_drafter_target"].as_str().map(PathBuf::from),
             staged: options.get_flag("staged"),

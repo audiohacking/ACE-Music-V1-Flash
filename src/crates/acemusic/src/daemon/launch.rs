@@ -14,6 +14,8 @@ use std::path::Path;
 pub struct Flags {
     pub precision: Option<Precision>,
     pub target: Option<std::path::PathBuf>,
+    /// A --bits named on the command line: it wins over the plan's precision.
+    pub explicit_bits: bool,
     pub explicit_drafter: bool,
     pub music_drafter_target: Option<std::path::PathBuf>,
     pub staged: bool,
@@ -169,8 +171,23 @@ pub fn decide(
         .as_ref()
         .is_some_and(|plan| plan.runtime == Runtime::Mlx)
     {
-        // MLX takes its precision from --bits and the page; only the order of the stages
-        // is chosen here.
+        // MLX quantizes the language model as it loads, so the plan's precision becomes
+        // the --bits the engine starts with; the page can still re-initialize at another,
+        // and a --bits named on the command line wins over the plan.
+        if !flags.explicit_bits {
+            let wanted = flags
+                .precision
+                .or_else(|| chosen["precision"].as_str().and_then(Precision::parse));
+            if let Some(wanted) = wanted {
+                let bits = match wanted {
+                    Precision::Bf16 => 16,
+                    Precision::Int8 => 8,
+                    _ => 4,
+                };
+                launch.arguments.extend(["--bits".into(), bits.to_string()]);
+                applied.insert("precision".into(), json!(wanted.name()));
+            }
+        }
         launch.staged = flags.staged || chosen["staged"].as_bool().unwrap_or(false);
         applied.insert("staged".into(), json!(launch.staged));
         report["applied"] = Value::Object(applied);
@@ -777,53 +794,79 @@ mod tests {
     }
 
     #[test]
-    fn apple_silicon_gets_only_the_order_of_the_stages() {
+    fn apple_silicon_loads_the_largest_precision_the_memory_fits() {
         let root = models(&["lm", "drafter"]);
-        let mac = |chip: &str| Hardware {
+        let mac = |chip: &str, gib: u64| Hardware {
             os: "macos",
             arch: "aarch64",
-            ram_bytes: Some(16 << 30),
+            ram_bytes: Some(gib << 30),
             unified_memory: true,
             gpus: vec![Gpu {
                 index: 0,
                 vendor: "apple",
                 name: chip.into(),
                 family: Family::Unknown,
-                total_bytes: 16 << 30,
+                total_bytes: gib << 30,
                 free_bytes: None,
                 driver: None,
             }],
             simulated: false,
         };
         let small = decide(
-            &mac("Apple M2"),
+            &mac("Apple M2", 16),
             &Flags::default(),
             &json!({}),
             &root,
             &|_| None,
         );
-        assert!(small.staged && small.arguments.is_empty() && small.environment.is_empty());
-        assert_eq!(small.report["applied"], json!({"staged": true}));
+        assert!(small.staged && small.environment.is_empty());
+        // 16 GiB fits 8-bit but not bfloat16, so the engine starts at 8 bits.
+        assert_eq!(argument(&small, "--bits"), Some("8"));
+        assert_eq!(small.report["applied"], json!({"precision": "int8", "staged": true}));
         assert!(
-            summary(&small.report).contains("Apple M2, 16.0 GiB; language model default, staged")
+            summary(&small.report).contains("Apple M2, 16.0 GiB; language model int8, staged")
         );
-        let large = decide(
-            &mac("Apple M5 Max"),
+        // The measured M3 Ultra case: bfloat16 costs almost nothing in time there.
+        let ultra = decide(
+            &mac("Apple M3 Ultra", 512),
             &Flags::default(),
             &json!({}),
             &root,
             &|_| None,
         );
-        assert!(!large.staged && large.arguments.is_empty() && large.environment.is_empty());
-        // A saved choice to stream anyway is kept; its other fields mean nothing here.
+        assert!(!ultra.staged);
+        assert_eq!(argument(&ultra, "--bits"), Some("16"));
+        assert_eq!(ultra.report["applied"]["precision"], "bf16");
+        let large = decide(
+            &mac("Apple M5 Max", 16),
+            &Flags::default(),
+            &json!({}),
+            &root,
+            &|_| None,
+        );
+        assert!(!large.staged && large.environment.is_empty());
+        assert_eq!(argument(&large, "--bits"), Some("8"));
+        // A saved choice to stream anyway is kept; its precision is still honored.
         let saved =
             json!({"mode": "manual", "staged": false, "low_vram": true, "precision": "int8"});
-        let streamed = decide(&mac("Apple M2"), &Flags::default(), &saved, &root, &|_| {
+        let streamed = decide(&mac("Apple M2", 16), &Flags::default(), &saved, &root, &|_| {
             None
         });
-        assert!(
-            !streamed.staged && streamed.arguments.is_empty() && streamed.environment.is_empty()
+        assert!(!streamed.staged && streamed.environment.is_empty());
+        assert_eq!(argument(&streamed, "--bits"), Some("8"));
+        // A --bits named on the command line wins over the plan.
+        let named = decide(
+            &mac("Apple M3 Ultra", 512),
+            &Flags {
+                explicit_bits: true,
+                ..Flags::default()
+            },
+            &json!({}),
+            &root,
+            &|_| None,
         );
+        assert_eq!(argument(&named, "--bits"), None);
+        assert!(named.report["applied"].get("precision").is_none());
     }
 
     #[test]
