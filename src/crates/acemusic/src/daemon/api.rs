@@ -372,6 +372,13 @@ fn dispatch(
         ("GET", "/api/identity") => {
             json!({"service": "acemusic", "version": env!("CARGO_PKG_VERSION")})
         }
+        // Peers the presence beacon hears on the local network, plus this node's view.
+        // Seeing a peer grants nothing; model copies and remote generation are separate,
+        // user-initiated steps over the peer's own API.
+        ("GET", "/api/nearby") => match acemusic::lan::shared() {
+            Some(lan) => json!({"enabled": true, "node": lan.self_view(), "peers": lan.list()}),
+            None => json!({"enabled": false, "node": Value::Null, "peers": []}),
+        },
         ("GET", "/api/service/config") => {
             // Keep /api/info's existing contract intact. This read-only endpoint
             // exposes launch options and current precision for CLI reuse checks.

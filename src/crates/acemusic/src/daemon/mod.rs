@@ -718,6 +718,12 @@ fn serve_once(options: &ArgMatches) -> Result<i32> {
     let given =
         |name: &str| options.value_source(name) == Some(clap::parser::ValueSource::CommandLine);
     let hardware = acemusic::hardware::detect();
+    // LAN presence: announce this node to the local network and listen for peers.
+    // Passive and secret-free; off when settings say "lan_discovery": false, and a
+    // network that refuses the beacon only means /api/nearby reports no peers.
+    if saved["lan_discovery"].as_bool().unwrap_or(true) {
+        acemusic::lan::spawn(acemusic::lan::node(port, &hardware, &saved));
+    }
     let other = |name: &str, usual: &str| {
         options
             .get_one::<String>(name)

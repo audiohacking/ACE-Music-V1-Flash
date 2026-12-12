@@ -2,6 +2,7 @@
 pub mod address;
 pub mod fetch;
 pub mod hardware;
+pub mod lan;
 pub mod models;
 pub mod plan;
 pub mod runtime;

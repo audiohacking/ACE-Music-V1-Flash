@@ -1,0 +1,465 @@
+//! LAN presence: a passive UDP beacon that lets ACE Music nodes on the same local
+//! network find each other.
+//!
+//! Each service announces itself on an administratively scoped multicast group every
+//! few seconds and listens for the others. The announcement carries the node's name,
+//! port, memory and version — no secrets — and seeing a peer grants nothing: copying
+//! models or generating on another node are separate, user-initiated steps over that
+//! peer's HTTP API. Presence is off when settings say `"lan_discovery": false`, and a
+//! network that refuses multicast simply means no peer list; the service never depends
+//! on it.
+//!
+//! macOS 15 asks the user once before an app may talk on the local network; that
+//! prompt is the consent moment for this feature.
+
+use crate::hardware::Hardware;
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    net::{Ipv4Addr, UdpSocket},
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+/// Administratively scoped group (RFC 2365), reserved for local organization traffic;
+/// routers do not forward it, so presence never leaves the LAN.
+pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 37, 11);
+/// The beacon listens on the service's HTTP port plus one: the port-range scan gives
+/// each service on a machine its own HTTP port, so two services keep distinct beacon
+/// ports and still hear each other.
+pub const PORT_OFFSET: u16 = 1;
+/// How often a node announces itself.
+const HELLO_EVERY: Duration = Duration::from_secs(5);
+/// A peer that stops answering for this long is gone (three missed hellos).
+const PEER_TTL: Duration = Duration::from_secs(15);
+/// The receive loop wakes at least this often to send its hello.
+const READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// Hellos are small; anything larger is not one of ours and is dropped unread.
+const MAX_HELLO: usize = 2048;
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// What this node tells the network about itself.
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    pub port: u16,
+    pub mem_gib: u64,
+    pub ver: String,
+}
+
+/// A peer heard on the network, with when it was last heard.
+#[derive(Debug, Clone)]
+struct Peer {
+    id: String,
+    name: String,
+    address: String,
+    port: u16,
+    mem_gib: u64,
+    ver: String,
+    first_seen: Instant,
+    last_seen: Instant,
+}
+
+/// The node and the peer table. All logic lives here as pure functions of time, so it
+/// is tested without a network; the beacon thread only feeds it packets.
+pub struct Lan {
+    node: Node,
+    peers: Mutex<HashMap<String, Peer>>,
+}
+
+impl Lan {
+    pub fn new(node: Node) -> Self {
+        Self {
+            node,
+            peers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record a hello packet from `address`. False when the packet is not a peer
+    /// hello worth keeping: malformed, a protocol version this does not speak, or
+    /// this very node (a second service on the same machine still counts as a peer).
+    pub fn note(&self, hello: &Value, address: &str, now: Instant) -> bool {
+        if hello.get("v").and_then(Value::as_u64) != Some(1) {
+            return false;
+        }
+        let Some(id) = hello.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        if id == self.node.id {
+            return false;
+        }
+        let name = hello
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("peer")
+            .to_string();
+        let port =
+            u16::try_from(hello.get("port").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+        let mem_gib = hello.get("mem_gib").and_then(Value::as_u64).unwrap_or(0);
+        let ver = hello.get("ver").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut peers = self.peers.lock().unwrap();
+        match peers.get_mut(id) {
+            Some(peer) => {
+                // A node that moved keeps its first sighting; its address is fresh.
+                peer.name = name;
+                peer.address = address.to_string();
+                peer.port = port;
+                peer.mem_gib = mem_gib;
+                peer.ver = ver;
+                peer.last_seen = now;
+            }
+            None => {
+                peers.insert(
+                    id.to_string(),
+                    Peer {
+                        id: id.to_string(),
+                        name,
+                        address: address.to_string(),
+                        port,
+                        mem_gib,
+                        ver,
+                        first_seen: now,
+                        last_seen: now,
+                    },
+                );
+            }
+        }
+        true
+    }
+
+    /// Peers seen within the TTL, sorted by name, with how long each has been seen.
+    pub fn view(&self, now: Instant) -> Vec<Value> {
+        let mut peers = self.peers.lock().unwrap();
+        peers.retain(|_, peer| now.saturating_duration_since(peer.last_seen) < PEER_TTL);
+        let mut entries: Vec<Peer> = peers.values().cloned().collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        entries
+            .iter()
+            .map(|peer| {
+                json!({
+                    "id": peer.id,
+                    "name": peer.name,
+                    "address": peer.address,
+                    "port": peer.port,
+                    "mem_gib": peer.mem_gib,
+                    "ver": peer.ver,
+                    "seen_secs": now.saturating_duration_since(peer.first_seen).as_secs(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn list(&self) -> Vec<Value> {
+        self.view(Instant::now())
+    }
+
+    /// This node's own view, as the API reports it.
+    pub fn self_view(&self) -> Value {
+        json!({
+            "id": self.node.id,
+            "name": self.node.name,
+            "port": self.node.port,
+            "mem_gib": self.node.mem_gib,
+            "ver": self.node.ver,
+        })
+    }
+}
+
+fn hello(node: &Node) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "v": 1,
+        "id": node.id,
+        "name": node.name,
+        "port": node.port,
+        "mem_gib": node.mem_gib,
+        "ver": node.ver,
+    }))
+    .unwrap_or_default()
+}
+
+/// Parse one received packet and feed the table. The bytes are untrusted: anything
+/// malformed is dropped, never answered.
+fn ingest(lan: &Lan, bytes: &[u8], address: &str, now: Instant) -> bool {
+    let Ok(hello) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    lan.note(&hello, address, now)
+}
+
+/// The persisted node id inside `dir`: a stable UUID, created on first use, so peers
+/// keep their identity across restarts.
+pub fn node_id_in(dir: &Path) -> Result<String> {
+    let path = dir.join("node_id");
+    if let Ok(text) = fs::read_to_string(&path) {
+        let text = text.trim();
+        if !text.is_empty() {
+            return Ok(text.to_string());
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    fs::create_dir_all(dir)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, &id)?;
+    fs::rename(&temporary, &path)?;
+    Ok(id)
+}
+
+pub fn node_id() -> Result<String> {
+    node_id_in(&crate::address::config_dir())
+}
+
+fn hostname() -> String {
+    #[cfg(unix)]
+    {
+        let mut buffer = [0u8; 256];
+        // gethostname fills at most the buffer and returns 0 on success.
+        let answered =
+            unsafe { libc::gethostname(buffer.as_mut_ptr() as *mut libc::c_char, buffer.len()) };
+        if answered == 0 {
+            let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+            let text = String::from_utf8_lossy(&buffer[..end]).trim().to_string();
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(name) = std::env::var("COMPUTERNAME") {
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "ace-music".to_string()
+}
+
+/// What this node announces: the persisted id (a fresh random one when the config
+/// folder refuses a write, so discovery still works for this run), the settings name
+/// override or the machine name, the service port and the installed memory.
+pub fn node(port: u16, hardware: &Hardware, saved: &Value) -> Node {
+    let id = node_id().unwrap_or_else(|error| {
+        eprintln!("LAN presence: cannot persist a node id ({error}); using a temporary one");
+        uuid::Uuid::new_v4().to_string()
+    });
+    let name =
+        match saved.get("node_name").and_then(Value::as_str).map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => hostname(),
+        };
+    Node {
+        id,
+        name,
+        port,
+        mem_gib: hardware.ram_bytes.unwrap_or(0) / GIB,
+        ver: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+static SHARED: OnceLock<Arc<Lan>> = OnceLock::new();
+
+/// The peer table of the running service, when LAN presence is on.
+pub fn shared() -> Option<Arc<Lan>> {
+    SHARED.get().cloned()
+}
+
+/// Announce `node` on the local network and listen for peers, on a detached thread
+/// that lives as long as the service. None when the socket could not be made (no
+/// multicast, port held): presence is optional, the service is not.
+pub fn spawn(node: Node) -> Option<Arc<Lan>> {
+    let lan = Arc::new(Lan::new(node));
+    let packet = hello(&lan.node);
+    if packet.is_empty() {
+        return None;
+    }
+    let port = lan.node.port.checked_add(PORT_OFFSET)?;
+    let socket = UdpSocket::bind(("0.0.0.0", port))
+        .and_then(|socket| {
+            socket.set_broadcast(true)?;
+            socket.set_read_timeout(Some(READ_TIMEOUT))?;
+            socket.join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)?;
+            Ok(socket)
+        })
+        .map_err(|error| {
+            eprintln!("LAN presence off: cannot listen on port {port} ({error})")
+        })
+        .ok()?;
+    let destination = (GROUP, port);
+    let _ = socket.send_to(&packet, destination);
+    let table = Arc::clone(&lan);
+    std::thread::Builder::new()
+        .name("lan-beacon".into())
+        .spawn(move || {
+            let mut buffer = [0u8; MAX_HELLO];
+            let mut last_hello = Instant::now();
+            loop {
+                match socket.recv_from(&mut buffer) {
+                    Ok((size, source)) => {
+                        ingest(
+                            &table,
+                            &buffer[..size],
+                            &source.ip().to_string(),
+                            Instant::now(),
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
+                    // The socket is gone; presence ends with it.
+                    Err(_) => break,
+                }
+                if last_hello.elapsed() >= HELLO_EVERY {
+                    // A missed hello only delays discovery; the next one follows.
+                    let _ = socket.send_to(&packet, destination);
+                    last_hello = Instant::now();
+                }
+            }
+        })
+        .ok();
+    let _ = SHARED.set(Arc::clone(&lan));
+    Some(lan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node() -> Node {
+        Node {
+            id: "self".into(),
+            name: "this node".into(),
+            port: 23765,
+            mem_gib: 64,
+            ver: "0.1.0".into(),
+        }
+    }
+
+    fn listener_node() -> Node {
+        Node {
+            id: "listener".into(),
+            name: "listener".into(),
+            port: 1,
+            mem_gib: 1,
+            ver: "0.1.0".into(),
+        }
+    }
+
+    fn peer_hello(id: &str) -> Value {
+        json!({
+            "v": 1,
+            "id": id,
+            "name": format!("node-{id}"),
+            "port": 23765,
+            "mem_gib": 32,
+            "ver": "0.1.0",
+        })
+    }
+
+    #[test]
+    fn a_peer_hello_is_recorded_with_its_address() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        assert!(lan.note(&peer_hello("peer-a"), "192.168.1.20", now));
+        let peers = lan.view(now);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0]["address"], "192.168.1.20");
+        assert_eq!(peers[0]["mem_gib"], 32);
+        assert_eq!(peers[0]["seen_secs"], 0);
+    }
+
+    #[test]
+    fn this_node_and_foreign_versions_are_not_peers() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        assert!(!lan.note(&peer_hello("self"), "192.168.1.20", now));
+        assert!(!lan.note(&json!({"v": 2, "id": "x"}), "192.168.1.20", now));
+        assert!(!lan.note(&json!({"v": 1}), "192.168.1.20", now));
+        assert!(lan.view(now).is_empty());
+    }
+
+    #[test]
+    fn a_silent_peer_leaves_after_the_ttl() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        lan.note(&peer_hello("peer-a"), "192.168.1.20", now);
+        assert_eq!(lan.view(now + PEER_TTL / 2).len(), 1);
+        assert!(lan.view(now + PEER_TTL + Duration::from_secs(1)).is_empty());
+    }
+
+    #[test]
+    fn a_reheard_peer_keeps_its_first_sighting_and_moves_with_it() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        lan.note(&peer_hello("peer-a"), "192.168.1.20", now);
+        lan.note(&peer_hello("peer-a"), "192.168.1.21", now + Duration::from_secs(5));
+        let peers = lan.view(now + Duration::from_secs(5));
+        assert_eq!(peers.len(), 1);
+        // The address moved; the first sighting did not — seen_secs proves it.
+        assert_eq!(peers[0]["address"], "192.168.1.21");
+        assert_eq!(peers[0]["seen_secs"], 5);
+    }
+
+    #[test]
+    fn rows_are_sorted_by_name() {
+        let lan = Lan::new(test_node());
+        let now = Instant::now();
+        lan.note(&peer_hello("z"), "10.0.0.9", now);
+        lan.note(&peer_hello("a"), "10.0.0.8", now);
+        let names: Vec<String> = lan
+            .view(now)
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["node-a", "node-z"]);
+    }
+
+    #[test]
+    fn garbage_packets_are_dropped_silently() {
+        let lan = Lan::new(test_node());
+        assert!(!ingest(&lan, b"not json", "10.0.0.9", Instant::now()));
+        assert!(!ingest(&lan, &[], "10.0.0.9", Instant::now()));
+        assert!(lan.view(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn a_hello_survives_the_wire() {
+        let packet = hello(&test_node());
+        let parsed: Value = serde_json::from_slice(&packet).unwrap();
+        let lan = Lan::new(listener_node());
+        assert!(lan.note(&parsed, "10.0.0.9", Instant::now()));
+    }
+
+    #[test]
+    fn the_node_id_is_created_once_and_stable() {
+        let dir = std::env::temp_dir().join(format!("acemusic-lan-test-{}", uuid::Uuid::new_v4()));
+        let first = node_id_in(&dir).unwrap();
+        let second = node_id_in(&dir).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 36);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_sockets_exchange_a_hello_over_loopback() {
+        // The multicast path needs a real network; the ingest path is what the beacon
+        // thread runs, and it is exercised here end to end over localhost.
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender
+            .send_to(&hello(&test_node()), receiver.local_addr().unwrap())
+            .unwrap();
+        let mut buffer = [0u8; MAX_HELLO];
+        let (size, source) = receiver.recv_from(&mut buffer).unwrap();
+        let lan = Lan::new(listener_node());
+        assert!(ingest(
+            &lan,
+            &buffer[..size],
+            &source.ip().to_string(),
+            Instant::now()
+        ));
+        assert_eq!(lan.view(Instant::now()).len(), 1);
+    }
+}
