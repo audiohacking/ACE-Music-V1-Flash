@@ -54,7 +54,15 @@ jobs:
       - name: Build the daemon CLI
         run: cargo build --locked --release -p acemusic --target aarch64-apple-darwin
 
+      - name: Restore the pinned desktop build tool
+        id: tauri
+        uses: actions/cache@v4
+        with:
+          key: cargo-tauri-aarch64-apple-darwin-2.13.0
+          path: ~/.cargo/bin/cargo-tauri
+
       - name: Install the pinned Tauri CLI
+        if: steps.tauri.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "=2.13.0" --locked
 
       - name: Build the app and installer bundle
@@ -76,11 +84,13 @@ jobs:
           if [ -z "$tauri_dmg" ]; then echo "no DMG was produced"; exit 1; fi
           mount=$(hdiutil attach -nobrowse "$tauri_dmg" | grep -o '/Volumes/.*$' | head -1)
           app_path=$(find "$mount" -maxdepth 1 -name '*.app' -type d | head -1)
-          hdiutil detach "$mount" >/dev/null
-          if [ -z "$app_path" ]; then echo "no .app inside the DMG"; exit 1; fi
-          version=$(python3 -c "import json;print(json.load(open('src/desktop/src-tauri/tauri.conf.json'))['version'])")
+          if [ -z "$app_path" ]; then hdiutil detach "$mount" >/dev/null; echo "no .app inside the DMG"; exit 1; fi
+          # Copy the app out while the volume is still mounted; detaching first would
+          # leave ditto with a path that no longer resolves.
           staging=$(mktemp -d)
           ditto "$app_path" "$staging/$(basename "$app_path")"
+          hdiutil detach "$mount" >/dev/null
+          version=$(python3 -c "import json;print(json.load(open('src/desktop/src-tauri/tauri.conf.json'))['version'])")
           chmod +x build/macos/codesign.sh
           ./build/macos/codesign.sh "$staging/$(basename "$app_path")"
           ln -s /Applications "$staging/Applications"
