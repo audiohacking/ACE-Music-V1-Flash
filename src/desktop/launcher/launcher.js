@@ -44,6 +44,11 @@ function go(step) {
     entry.querySelector('button').disabled = launching || position > reached || name === 'launch';
   });
   $(`page-${step}`).querySelector('.body').scrollTop = 0;
+  if (step === 'models') {
+    // The models page offers the local copy first: discovery is part of setup.
+    $('peer-card').hidden = false;
+    peerScan();
+  }
 }
 
 // ---- launch: the environment setup and the service start ----
@@ -142,6 +147,8 @@ function applyLanguage() {
   $('language').setAttribute('aria-label', t('language'));
   $('token').placeholder = t('download.token');
   $('models').placeholder = t('models.placeholder');
+  $('peer-token').placeholder = t('peer.token_ph');
+  $('peer-manual').placeholder = t('peer.manual_ph');
   if (onboarding) {
     showHardware();
     showPlan();
@@ -365,6 +372,153 @@ async function inspect() {
   showModels();
   askOffer();
 }
+
+// ---- copy from a local node ----
+// Discovery is an option here and recommends itself: when a node on the network has
+// the files, copying beats downloading. A token, once given for an address, is
+// remembered so a re-setup does not ask again.
+let peerSource = null;
+let peerToken = '';
+let peerSelected = new Set();
+let peerCopying = false;
+
+const peerTokenKey = (source) => `peer-token-${source}`;
+
+function rememberPeerToken(source, token) {
+  try { localStorage.setItem(peerTokenKey(source), token); } catch { /* storage is optional */ }
+}
+
+function recalledPeerToken(source) {
+  try { return localStorage.getItem(peerTokenKey(source)) || ''; } catch { return ''; }
+}
+
+async function peerScan() {
+  let state;
+  try { state = await invoke('peer_scan'); } catch { return; }
+  const list = $('peer-list');
+  list.replaceChildren();
+  const peers = state.peers || [];
+  $('peer-count').textContent = peers.length ? t('peer.count', { count: peers.length }) : '';
+  $('peer-recommended').hidden = peers.length === 0;
+  if (!peers.length) {
+    list.append(element('p', 'dim', t('peer.none')));
+  }
+  for (const peer of peers) {
+    const row = element('button', 'peer-row');
+    row.append(element('span', '', peer.name || peer.id.slice(0, 8)));
+    const facts = [];
+    if (peer.mem_gib) facts.push(`${peer.mem_gib} GiB`);
+    if (!peer.lan) facts.push(t('peer.no_lan'));
+    if (facts.length) row.append(element('small', '', facts.join(' · ')));
+    row.onclick = () => usePeer(`http://${peer.address}:${peer.port}`);
+    list.append(row);
+  }
+}
+
+function usePeer(source) {
+  peerSource = source;
+  peerToken = recalledPeerToken(source);
+  peerSelected = new Set();
+  $('peer-panel').hidden = false;
+  $('peer-token').value = peerToken;
+  $('peer-models').hidden = true;
+  $('peer-progress').hidden = true;
+  $('peer-copy').disabled = true;
+  $('peer-check').disabled = false;
+  if (peerToken) peerCheck();
+  else $('peer-token').focus();
+}
+
+async function peerCheck() {
+  const token = $('peer-token').value.trim();
+  if (!token || !peerSource) return;
+  peerToken = token;
+  $('peer-check').disabled = true;
+  $('peer-status').textContent = '';
+  try {
+    const catalog = await invoke('peer_catalog', { source: peerSource, token });
+    renderPeerModels(catalog);
+    rememberPeerToken(peerSource, token);
+  } catch (error) {
+    $('peer-progress').hidden = false;
+    $('peer-status').textContent = localize(String(error.message ?? error));
+  } finally {
+    $('peer-check').disabled = false;
+  }
+}
+
+function renderPeerModels(catalog) {
+  const box = $('peer-models');
+  box.replaceChildren();
+  peerSelected = new Set();
+  const roots = (catalog.roots || []).filter((root) => root.kind === 'models');
+  if (!roots.length) box.append(element('p', 'dim', t('peer.empty')));
+  for (const root of roots) {
+    for (const item of root.items || []) {
+      const row = element('label', 'peer-item');
+      const check = element('input');
+      check.type = 'checkbox';
+      check.checked = true;
+      peerSelected.add(item);
+      check.onchange = () => {
+        if (check.checked) peerSelected.add(item); else peerSelected.delete(item);
+        $('peer-copy').disabled = peerSelected.size === 0;
+      };
+      row.append(check, element('span', 'grow', item.name), element('small', '', amount(item.bytes || 0)));
+      box.append(row);
+    }
+  }
+  box.hidden = false;
+  $('peer-copy').disabled = peerSelected.size === 0;
+}
+
+$('peer-manual-go').onclick = () => {
+  const value = $('peer-manual').value.trim().replace(/\/+$/, '');
+  if (/^https?:\/\/\S+/.test(value)) usePeer(value);
+};
+$('peer-check').onclick = () => peerCheck().catch(() => {});
+$('peer-copy').onclick = () => peerCopyGo();
+
+async function peerCopyGo() {
+  if (!peerSource || peerSelected.size === 0) return;
+  const path = $('models').value.trim();
+  $('peer-copy').disabled = true;
+  $('peer-progress').hidden = false;
+  peerCopying = true;
+  try {
+    await invoke('peer_copy', { source: peerSource, token: peerToken, items: [...peerSelected], path });
+    followPeerCopy();
+  } catch (error) {
+    peerCopying = false;
+    $('peer-status').textContent = localize(String(error.message ?? error));
+    $('peer-copy').disabled = false;
+  }
+}
+
+function followPeerCopy() {
+  const tick = async () => {
+    let state;
+    try { state = await invoke('peer_copy_status'); } catch { return; }
+    const ratio = state.total_bytes ? Math.min(1, state.done_bytes / state.total_bytes) : 0;
+    $('peer-bar').style.width = `${Math.round(ratio * 100)}%`;
+    const errors = (state.errors || []).length;
+    $('peer-status').textContent = state.running
+      ? t('peer.copying', { done: state.done_files, total: state.total_files })
+      : errors
+        ? t('peer.failed', { errors })
+        : t('peer.copied', { files: state.done_files });
+    if (state.running) { setTimeout(tick, 1500); return; }
+    peerCopying = false;
+    // The download offer re-checks what is installed: a finished copy leaves
+    // nothing to download, and the page says so.
+    askOffer();
+  };
+  tick();
+}
+
+// While the models page is open, keep the peer list fresh; the first scan also
+// starts the presence beacon.
+setInterval(() => { if (!$('page-models').hidden && !peerCopying) peerScan(); }, 5000);
 
 // ---- downloading the model files ----
 

@@ -148,3 +148,15 @@ pre { margin:14px 0 0; height:220px; overflow:auto; background:var(--panel); bor
 }
 
 [dir="rtl"] pre { direction:ltr; text-align:left }
+
+/* ── setup: copy from a local node ─────────────────────────────────────────── */
+#peer-list { display:flex; flex-direction:column; gap:6px; margin:10px 0 }
+.peer-row { display:flex; align-items:baseline; gap:8px; width:100%; text-align:left; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--raised); color:inherit; font:inherit; cursor:pointer }
+.peer-row:hover { border-color:var(--signal) }
+.peer-row small { color:var(--dim) }
+.peer-item { display:flex; align-items:center; gap:10px; padding:6px 8px; cursor:pointer }
+.peer-item .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.peer-item small { color:var(--dim); flex:none }
+#peer-panel { display:flex; flex-direction:column; gap:10px; margin-top:10px }
+#peer-models { display:flex; flex-direction:column; gap:2px }
+#peer-progress { display:flex; flex-direction:column; gap:6px }

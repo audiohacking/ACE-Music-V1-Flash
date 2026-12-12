@@ -102,6 +102,33 @@
           <dl id="models-status" class="rows"></dl>
         </div>
         <ul id="models-notes" class="notes"></ul>
+        <div class="card" id="peer-card" hidden>
+          <div class="headline">
+            <h2 data-text="peer.title"></h2>
+            <span id="peer-count" class="tag"></span>
+          </div>
+          <p class="dim" data-text="peer.explain"></p>
+          <p class="hint" id="peer-recommended" data-text="peer.recommended" hidden></p>
+          <div id="peer-list"></div>
+          <div class="path-row" id="peer-manual-row">
+            <input dir="ltr" id="peer-manual" type="text" spellcheck="false" autocomplete="off">
+            <button id="peer-manual-go" type="button" class="secondary" data-text="peer.manual"></button>
+          </div>
+          <div id="peer-panel" hidden>
+            <div class="path-row">
+              <input dir="ltr" id="peer-token" type="password" spellcheck="false" autocomplete="off">
+              <button id="peer-check" type="button" class="secondary" data-text="peer.check"></button>
+            </div>
+            <div id="peer-models" hidden></div>
+            <div id="peer-progress" hidden>
+              <div class="bar fixed"><span id="peer-bar"></span></div>
+              <p id="peer-status" role="status" class="dim"></p>
+            </div>
+            <div class="inline-actions">
+              <button id="peer-copy" type="button" class="primary" disabled data-text="peer.copy"></button>
+            </div>
+          </div>
+        </div>
         <div class="card" id="download-card" hidden>
           <div class="headline">
             <h2 data-text="download.title"></h2>

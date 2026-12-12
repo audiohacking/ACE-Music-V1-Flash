@@ -4,6 +4,7 @@ mod download;
 mod launch;
 mod menu_text;
 mod models;
+mod peers;
 
 use launch::{Launcher, Progress};
 use menu_text::Current;
@@ -319,7 +320,11 @@ fn main() {
             models_offer,
             download_models,
             download_status,
-            stop_download
+            stop_download,
+            peers::peer_scan,
+            peers::peer_catalog,
+            peers::peer_copy,
+            peers::peer_copy_status
         ])
         .setup(|app| {
             let launcher = Arc::new(Launcher::new()?);

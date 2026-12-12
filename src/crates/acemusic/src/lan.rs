@@ -223,7 +223,8 @@ pub fn node_id() -> Result<String> {
     node_id_in(&crate::address::config_dir())
 }
 
-fn hostname() -> String {
+/// The machine's name, for the node name the beacon announces.
+pub fn hostname() -> String {
     #[cfg(unix)]
     {
         let mut buffer = [0u8; 256];
