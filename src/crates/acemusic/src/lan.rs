@@ -240,10 +240,8 @@ fn hostname() -> String {
     }
     #[cfg(windows)]
     {
-        if let Ok(name) = std::env::var("COMPUTERNAME") {
-            if !name.is_empty() {
-                return name;
-            }
+        if let Ok(name) = std::env::var("COMPUTERNAME").filter(|name| !name.is_empty()) {
+            return name;
         }
     }
     "ace-music".to_string()
