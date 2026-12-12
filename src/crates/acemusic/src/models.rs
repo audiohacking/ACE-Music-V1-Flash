@@ -184,6 +184,11 @@ fn folder_root_json(kind: &'static str, dir: &Path) -> Option<Root> {
     for entry in fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
+        // Dot-names are lock files, virtualenvs and .DS_Store — never shareable
+        // content, and walking a .venv costs thousands of entries for nothing.
+        if name.starts_with('.') {
+            continue;
+        }
         let Ok(metadata) = fs::metadata(&path) else {
             continue;
         };
