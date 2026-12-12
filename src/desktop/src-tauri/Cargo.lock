@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acemusic"
-version = "0.12.2"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "acemusic-desktop"
-version = "0.12.2"
+version = "0.12.5"
 dependencies = [
  "acemusic",
  "anyhow",
