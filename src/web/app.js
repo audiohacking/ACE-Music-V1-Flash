@@ -2222,6 +2222,18 @@ setInterval(refreshNearby,5000);
 api("/api/remote/generate").then((response)=>response.json()).then((state)=>{
   if(state.running){ $("remote-status").hidden=false; pollRemote(); }
 }).catch(()=>{});
+
+// The chip must never lie by staleness: readiness is polled slowly and forever, so
+// a missed transition — a service restart mid-warmup, a lid closed at the wrong
+// moment — heals itself instead of freezing the page on an old state.
+setInterval(async()=>{
+  if(document.visibilityState!=="visible") return;
+  try{
+    const info=await (await api("/api/info")).json();
+    mode=info.mode||mode;
+    showModelReadiness(info);
+  }catch{ /* the next tick tries again */ }
+},5000);
 api("/api/settings").then((response)=>response.json()).then((directories)=>{
   $("models-directory").value=directories.models;
   $("audio-directory").value=directories.audio;
