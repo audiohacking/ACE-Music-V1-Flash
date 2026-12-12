@@ -119,5 +119,6 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               ${flags[@]+"${flags[@]}"} --generate-notes "$dmg"
           fi
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name,prerelease,assets \
-            --jq '{name, prerelease, assets: [.assets[].name]}'
+          # The release field is named isPrerelease in the gh CLI's JSON output.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name,isPrerelease,assets \
+            --jq '{name, prerelease: .isPrerelease, assets: [.assets[].name]}'
