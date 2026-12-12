@@ -407,7 +407,13 @@ fn dispatch(
             reply.status = 202;
             return Ok(reply);
         }
-        ("GET", "/api/settings") => app.settings.lock().unwrap().clone(),
+        ("GET", "/api/settings") => {
+            let mut value = app.settings.lock().unwrap().clone();
+            // The tools folder is read by the engine when a stem split asks for it, and
+            // lives in the settings file; report it here so the dialog can show it.
+            value["tools"] = acemusic::settings::read()["tools"].clone();
+            value
+        }
         // Choices of the desktop client, which reads them from the settings file itself.
         // Saving them does not restart the service.
         ("GET", "/api/desktop") => {
@@ -420,6 +426,17 @@ fn dispatch(
                 .context("close_to_tray must be true or false")?;
             acemusic::settings::merge(&json!({ "close_to_tray": close_to_tray }))?;
             json!({ "close_to_tray": close_to_tray })
+        }
+        // The stem tools folder is read by the engine on every split; saving it never
+        // restarts the service.
+        ("POST", "/api/tools") => {
+            let tools = data
+                .get("tools")
+                .and_then(Value::as_str)
+                .context("tools must be a path")?
+                .trim();
+            acemusic::settings::merge(&json!({"tools": tools}))?;
+            json!({"tools": tools})
         }
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
