@@ -121,8 +121,18 @@ $("bar-cover").onload=()=>{
 function showScoreActions() {
   const own=active&&active.status==="complete"&&rawABC&&!score.edited;
   $("score-audio").disabled=!modelReady||!(own||(score.edited&&score.source));
+  $("score-undo").disabled=!score.history?.length;
+  $("score-copy").disabled=$("score-download").disabled=!score.source;
   $("song-score").disabled=!active||active.status!=="complete";
   showGenerate();
+}
+// The top bar's song and score buttons open the active song's surfaces: with no song open
+// they are disabled rather than leading to an empty dialog.
+function showNav() {
+  for(const id of ["nav-song","nav-score"]) {
+    $(id).disabled=!active;
+    $(id).title=active?"":t("nav.need_song");
+  }
 }
 // With a reference song, the cover waits for that song's score — unless it only lends its
 // style, which needs no score. Running songs never block Generate: submitting while they
@@ -219,7 +229,12 @@ function onScore(model, edited) {
   if (document.activeElement!==$("abc-source") || edited) $("abc-source").value=model.source;
   $("roll-hint").hidden=model.notes.length>0;
   $("play-score").disabled=!model.limit;
-  $("score-retake").disabled=!modelReady||edited||!model.bars;
+  // Redoing from a bar needs a song whose own score stands behind it; an uploaded or
+  // audio-only song's transcribed score can only make a cover, so say why the button rests.
+  const retake=$("score-retake");
+  const own=Boolean(active?.options?.abc)&&!active?.options?.upload;
+  retake.disabled=!modelReady||edited||!model.bars||!own;
+  retake.title=!modelReady?t("model.warming.note"):edited?t("score.retake.edited"):!own?t("score.retake.own"):t("score.retake");
   showScoreActions();
   showScore(score.wanted?"playing":"paused",score.position,model.limit);
   drawSheet();
@@ -693,6 +708,7 @@ function resetSongView() {
   $("download-box").hidden=true;
   showAudio("paused",0,0);
   $("song-dialog").close();
+  showNav();
 }
 
 // The queue strip: what generates now and what waits behind it, from the service's own
@@ -1007,6 +1023,7 @@ function openVersion(version, fresh=false, dialog=false) {
   setDownloadFormat($("download-format").value);
   $("download-box").hidden=false;
   $("seed").textContent=t("now.seed",{seed:version.options.seed});
+  $("score-song").textContent=version.song?.title||"";
   $("trace").replaceChildren();
   timeline=[]; firstAudio=undefined; windowDecoded=false;
   drawTimeline();
@@ -1033,6 +1050,7 @@ function openVersion(version, fresh=false, dialog=false) {
   submitted=fresh?performance.now():0;
   changeState(version.status);
   $("reuse-inputs").disabled=false;
+  showNav();
   watch(version,++epoch);
   if(dialog) openSongDialog();
 }
@@ -1174,14 +1192,40 @@ $("score-audio").onclick=()=>{
   // makes a new song from the form: a cover. An uploaded song is audio only — no generation
   // cursor stands behind it — so its transcribed score makes a cover too.
   if(score.edited||!active?.options?.abc||active?.options?.upload) {
-    // A cover: the model plans the song from the form and then follows this score.
-    startSong({score:score.source,abc:true,music:true});
+    startCoverFromScore();
     return;
   }
   // The audio starts by itself; its output has to be started inside this click.
   autoplay=true;
   player.initialize().catch(()=>{});
   control("retake",{abc_prefix:rawABC,seed:active.options.seed,music:true});
+};
+// Generating from a score is a cover, and a cover needs a description like any cover. When
+// the form has none, borrow the song being covered's, close the dialog and focus the field,
+// so the button never dies silently behind a validation bubble in a hidden pane.
+function startCoverFromScore() {
+  const caption=$("form").elements.caption;
+  if(!caption.value.trim()) caption.value=(active?.options?.caption||reference?.caption||"").trim();
+  $("score-dialog").close();
+  $("compose-pane").scrollIntoView({behavior:"smooth",block:"start"});
+  caption.focus();
+  caption.select();
+  startSong({score:score.source,abc:true,music:true});
+}
+$("score-undo").onclick=()=>score.undo();
+$("score-copy").onclick=async()=>{
+  try { await navigator.clipboard.writeText(score.source); flash($("score-copy"),"song.copied"); }
+  catch(e) { error(e.message); }
+};
+$("score-download").onclick=()=>{
+  if(!score.source) return;
+  const text=score.source.endsWith("\n")?score.source:score.source+"\n";
+  const blob=new Blob([text],{type:"text/plain"});
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(blob);
+  link.download=`${(active?.song?.title||"score").replace(/[^\p{L}\p{N}_-]+/gu,"-").slice(0,60)||"score"}.abc`;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
 $("score-retake").onclick=()=>{
   try { control("retake",{abc_prefix:score.retakePrefix(),seed:seedForRetake()}); }
@@ -1371,6 +1415,7 @@ function renderText() {
   showLyrics();
   showCollections();
   showStrength();
+  showNav();
   if(mode==="live") loadHistory();
 }
 $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
@@ -1395,6 +1440,7 @@ try {
       const version=await (await api(`/api/sessions/${session}`)).json();
       openVersion(version);
     }
+    showNav();
   } else {
     // Retire the original local preview address without touching its sessions.
     if (window.location.hostname === "127.0.0.1" && window.location.port === "18765") {
@@ -1596,6 +1642,7 @@ $("reference-score").onclick=()=>{
   if(!reference?.abc) return;
   rawABC=reference.abc;
   score.update(reference.abc,true,false);
+  $("score-song").textContent=reference.title||"";
   openScoreDialog();
 };
 $("reference").addEventListener("dragover",(e)=>{

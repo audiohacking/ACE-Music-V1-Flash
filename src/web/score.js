@@ -61,8 +61,14 @@ export class Score {
     this.canvas = canvas; this.onPosition = onPosition; this.onChange = onChange; this.onError = onError;
     this.source = ""; this.position = 0; this.wanted = false; this.finished = false;
     this.nodes = new Set(); this.selected = null; this.renderBars = 0; this.batch = 4;
+    // Every roll edit rewrites the source; the stack is what makes that safe.
+    this.history = [];
     new ResizeObserver(() => this.draw()).observe(canvas);
     this.bindEditor();
+  }
+  undo() {
+    const previous = this.history.pop();
+    if (previous !== undefined) this.update(previous, true, true);
   }
   update(source, closed=false, edit=false) {
     this.updateModel(inspectABC(source, closed), closed, edit);
@@ -86,6 +92,7 @@ export class Score {
   reset() {
     this.wanted = false; this.finished = false; this.position = 0; this.stopNodes();
     this.model = null; this.source = ""; this.edited = false; this.selected = null; this.renderBars = 0;
+    this.history = [];
     this.onPosition("paused", 0, 0);
     this.draw();
   }
@@ -207,9 +214,12 @@ export class Score {
     });
     this.canvas.addEventListener("keydown",(e)=>{
       if(e.key==="Delete" && this.selected) { e.preventDefault(); this.edit(this.selected,"delete",0); }
+      if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="z") { e.preventDefault(); this.undo(); }
     });
   }
   apply(start,end,value) {
+    this.history.push(this.source);
+    if (this.history.length > 60) this.history.shift();
     this.update(this.source.slice(0,start)+value+this.source.slice(end),true,true);
   }
   edit(note, mode, value) {
@@ -227,6 +237,8 @@ export class Score {
     if(mode==="move") {
       const target=this.model.notes.find((candidate)=>candidate.track===note.track && candidate.time>=note.time+value);
       if(!target || target===note || target.startChar<0) return;
+      this.history.push(this.source);
+      if(this.history.length>60) this.history.shift();
       const removed=this.source.slice(0,note.startChar)+this.source.slice(note.endChar);
       const index=target.startChar-(target.startChar>note.startChar ? raw.length : 0);
       this.update(removed.slice(0,index)+raw+removed.slice(index),true,true);

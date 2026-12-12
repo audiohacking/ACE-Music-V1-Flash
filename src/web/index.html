@@ -257,6 +257,7 @@
   <dialog id="score-dialog" aria-labelledby="score-dialog-title">
     <div class="section-head">
       <h2 id="score-dialog-title" tabindex="-1" data-i18n="score.title">乐谱</h2>
+      <span id="score-song" class="figures"></span>
       <button type="button" id="score-dialog-close" class="quiet glyph" aria-label="关闭" data-i18n-attr="aria-label:cover.setup.close">×</button>
     </div>
     <div id="score-panel">
@@ -277,11 +278,16 @@
         <span id="score-position" class="figures">00:00 / 00:00</span>
         <input id="seek-score" type="range" value="0" min="0" max="0" step=".01" data-i18n-attr="aria-label:score.position">
         <span id="score-buffer"></span>
+        <button id="score-undo" class="quiet" disabled data-i18n="score.undo">撤销</button>
       </div>
       <button id="score-audio" type="button" class="wide accent" disabled data-i18n="score.audio">用这份乐谱生成音频</button>
       <div class="score-foot">
         <button id="score-retake" disabled data-i18n="score.retake">从当前小节重新生成</button>
-        <button id="import" class="quiet" data-i18n="score.import">导入乐谱</button><input id="file" type="file" accept=".abc,.txt,text/plain" hidden>
+        <span class="foot-tools">
+          <button id="score-copy" class="quiet" disabled data-i18n="song.copy">复制</button>
+          <button id="score-download" class="quiet" disabled data-i18n="now.download">下载</button>
+          <button id="import" class="quiet" data-i18n="score.import">导入乐谱</button><input id="file" type="file" accept=".abc,.txt,text/plain" hidden>
+        </span>
       </div>
       <p id="edit-note" class="hint" data-i18n="score.edit">点击选中，拖动移调或移动，Delete 删除，双击新增</p>
     </div>
