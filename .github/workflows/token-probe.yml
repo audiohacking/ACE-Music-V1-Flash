@@ -1,0 +1,40 @@
+name: Token probe (temporary)
+
+# Temporary diagnostic — DELETE after use.
+# The release workflow's GITHUB_TOKEN keeps getting 403 on POST /releases even with
+# repo/org workflow permissions set to write. This probe answers, in one minute,
+# what the run token can actually do: read the repo, create a tag (contents:write),
+# and create a release (the exact failing operation). Every artifact it creates is
+# deleted again in the same run.
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe the workflow token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_TAG: v0.0.0-tokenprobe-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          echo "== token actor =="
+          gh api user --jq '.login' 2>&1 | head -2 || true
+          echo "== repo read =="
+          gh api "repos/$GITHUB_REPOSITORY" --jq '{private, fork, permissions}' 2>&1 | head -6 || true
+          echo "== contents:write probe — create throwaway tag =="
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$PROBE_TAG" -f "sha=${{ github.sha }}" 2>&1 | head -6; then
+            echo "TAG CREATE: done (see output above)"
+          fi
+          echo "== releases:write probe — the exact failing operation =="
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$PROBE_TAG" -f "name=token probe" -f "body=diagnostic, safe to delete" 2>&1 | head -10; then
+            echo "RELEASE CREATE: done (see output above)"
+          fi
+          echo "== cleanup =="
+          rid=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$PROBE_TAG" --jq .id 2>/dev/null || true)
+          if [ -n "$rid" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$rid" 2>&1 | head -2 || echo "release cleanup failed"; else echo "no probe release to clean"; fi
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$PROBE_TAG" 2>&1 | head -2 || echo "tag cleanup failed"
