@@ -379,6 +379,26 @@ fn dispatch(
             Some(lan) => json!({"enabled": true, "node": lan.self_view(), "peers": lan.list()}),
             None => json!({"enabled": false, "node": Value::Null, "peers": []}),
         },
+        // What this node has installed, for a peer that wants to copy instead of
+        // download: the Hugging Face cache, the app's models folder and the tool
+        // folders settings name. Listing only — copying is a separate, later step.
+        ("GET", "/api/models") => {
+            let models = app
+                .launch_options
+                .get("models")
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from);
+            let extra = acemusic::settings::read()
+                .get("sheetsage2")
+                .and_then(Value::as_str)
+                .map(|folder| vec![std::path::PathBuf::from(folder)])
+                .unwrap_or_default();
+            json!(acemusic::models::catalog(&acemusic::models::Roots {
+                hf: acemusic::models::hf_hub_root(),
+                models,
+                extra,
+            }))
+        }
         ("GET", "/api/service/config") => {
             // Keep /api/info's existing contract intact. This read-only endpoint
             // exposes launch options and current precision for CLI reuse checks.
