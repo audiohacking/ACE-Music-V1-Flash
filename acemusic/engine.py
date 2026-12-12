@@ -695,12 +695,6 @@ class Executor:
             path = directory / data["file"]
             write_audio(audio, path, data["format"])
             return {"file": path.name}
-        if op == "pcm":
-            start, end = data["start"], data["end"]
-            samples = processed_range(audio, start, end, track_gain(audio)) if data["track"] else audio[start:end]
-            path = directory / data["file"]
-            samples.astype("<f4").tofile(path)
-            return {"file": path.name}
         if op == "cover":
             path = directory / data["file"]
             path.write_bytes(png(cover_pixels(data.get("seed"), audio)))
@@ -719,12 +713,15 @@ class Executor:
             folder.mkdir(parents=True, exist_ok=True)
             source = folder / "song.flac"
             write_audio(audio, source, "flac")
+            # melody_only asks SheetSage2 for the two melody lines without chords, which
+            # leaves the arrangement free to reinterpret — the "Melody" cover strength.
             result = SheetSage2().run(
                 Path(data["folder"]),
                 "--audio",
                 str(source),
                 "--out",
                 str(folder / "sheetsage2"),
+                *(["--melody-only"] if data.get("melody_only") else []),
             )
             if result.get("abc_error") or not result.get("abc"):
                 raise ValueError(f"SheetSage2 wrote no score: {result.get('abc_error') or 'no ABC'}")
@@ -734,6 +731,59 @@ class Executor:
                 "seconds": len(audio) / 48000,
                 "transcribe_seconds": result["transcribe_seconds"],
             }
+        if op == "stems":
+            # Stem separation runs demucs in the tools folder's own environment — the same
+            # isolation SheetSage2 uses — so this package's dependencies never meet demucs'.
+            # A finished split caches in the song folder and replays from the cache.
+            from . import settings
+
+            tools = Path(settings.saved().get("tools") or Path.home() / "acemusic-tools").expanduser()
+            python = tools / ".venv" / "bin" / "python"
+            runner = Path(__file__).parent / "stems" / "stems_runner.py"
+            if not python.is_file() or not runner.is_file():
+                raise ValueError(f"Stem tools are not installed at {tools}; see its README for the setup")
+            stems_dir = directory / "stems"
+            cache = stems_dir / "result.json"
+            if cache.is_file():
+                try:
+                    cached = json.loads(cache.read_text(encoding="utf-8"))
+                    if cached.get("stems") and all(Path(name).is_file() for name in cached["stems"].values()):
+                        return cached
+                except (ValueError, OSError):
+                    pass
+            stems_dir.mkdir(parents=True, exist_ok=True)
+            source = stems_dir / "song.wav"
+            write_audio(audio, source, "wav")
+            result_file = stems_dir / "result.json.tmp"
+            done = subprocess.run(
+                [str(python), str(runner), "--song", str(source), "--out", str(stems_dir), "--result", str(result_file)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if done.returncode != 0 or not result_file.is_file():
+                lines = (done.stderr or done.stdout or "").strip().splitlines()
+                raise ValueError("Stem split failed: " + (" ".join(lines[-3:]) if lines else f"exit {done.returncode}"))
+            result = json.loads(result_file.read_text(encoding="utf-8"))
+            result_file.replace(cache)
+            return result
+        if op == "pcm":
+            start, end = data["start"], data["end"]
+            stem = data.get("stem")
+            if stem:
+                # A stem streams through the same path as the song: read its range from the
+                # split wav instead of the recording. The route validates the name.
+                import soundfile
+
+                wav = directory / "stems" / f"{stem}.wav"
+                if not wav.is_file():
+                    raise ValueError("No such stem — split the song into stems first")
+                values, _ = soundfile.read(str(wav), start=int(start), stop=int(end), dtype="float32", always_2d=True)
+                path = directory / data["file"]
+                values.astype("<f4").tofile(path)
+                return {"file": path.name}
+            samples = processed_range(audio, start, end, track_gain(audio)) if data["track"] else audio[start:end]
+            path = directory / data["file"]
+            samples.astype("<f4").tofile(path)
+            return {"file": path.name}
         raise ValueError(f"Unknown engine operation: {op}")
 
     def close(self):

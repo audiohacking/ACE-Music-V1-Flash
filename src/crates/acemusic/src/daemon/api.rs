@@ -769,6 +769,9 @@ fn session_route(
         ("POST", "score") => {
             let saved = saved_settings();
             let folder = saved["sheetsage2"].as_str().unwrap_or("");
+            // The Melody cover strength transcribes without chords, so it keeps its own
+            // cache event apart from the literal score.
+            let melody = data["melody_only"].as_bool().unwrap_or(false);
             // A generated score can be read without installing transcription dependencies.
             let mut score = None;
             let mut since = 0;
@@ -779,7 +782,8 @@ fn session_route(
                 }
                 for event in events {
                     since = event["seq"].as_u64().unwrap_or(since + 1);
-                    if matches!(event["event"].as_str(), Some("abc" | "abc_final")) {
+                    let kind = event["event"].as_str().unwrap_or("");
+                    if (melody && kind == "abc_melody") || (!melody && matches!(kind, "abc" | "abc_final")) {
                         score = event["text"].as_str().map(String::from);
                     }
                 }
@@ -809,20 +813,55 @@ fn session_route(
                         "samples": job.samples,
                         "checkpoint": job.checkpoint,
                         "folder": folder,
+                        "melody_only": melody,
                     }),
                 )?;
-                let mut store = app.store.lock().unwrap();
-                let latest = store.get(id)?;
-                store.save(
-                    &latest,
-                    vec![
-                        json!({"event": "abc", "text": result["abc"]}),
-                        json!({"event": "stage_end", "stage": "abc", "reason": "transcribed",
-                           "seconds": result["transcribe_seconds"]}),
-                    ],
-                )?;
+                // Only a transcription earns a cache event; a song's own score stays the
+                // literal "abc" it always was, whatever strength is asked for.
+                if result["source"].as_str() == Some("sheetsage2") {
+                    let mut store = app.store.lock().unwrap();
+                    let latest = store.get(id)?;
+                    let kind = if melody { "abc_melody" } else { "abc" };
+                    store.save(
+                        &latest,
+                        vec![
+                            json!({"event": kind, "text": result["abc"]}),
+                            json!({"event": "stage_end", "stage": "abc", "reason": "transcribed",
+                               "seconds": result["transcribe_seconds"]}),
+                        ],
+                    )?;
+                }
                 result
             }
+        }
+        ("POST", "stems") => {
+            if job.samples == 0 {
+                bail!("This version has no audio yet");
+            }
+            app.engine().call("stems", json!({"id": id}))?
+        }
+        ("GET", "stems") => {
+            // Serve one cached stem wav; the name is restricted to file-safe characters.
+            let name = query.get("name").map(String::as_str).unwrap_or("");
+            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+                bail!("Unknown stem");
+            }
+            let path = app.root.join(id).join("stems").join(format!("{name}.wav"));
+            if !path.is_file() {
+                bail!("No such stem; split the song first");
+            }
+            return Ok(Reply::file(path, "audio/wav", false));
+        }
+        ("DELETE", "") => {
+            if matches!(
+                job.status.as_str(),
+                "dispatching" | "running" | "pausing" | "preparing" | "queued"
+            ) {
+                bail!("Stop this song before deleting it");
+            }
+            app.store.lock().unwrap().remove(id)?;
+            fs::remove_dir_all(app.root.join(id))?;
+            json!({"deleted": id})
         }
         ("GET", _) => job.public(),
         _ => bail!("Not found"),
@@ -850,6 +889,7 @@ pub(super) fn session_path(path: &str) -> Option<(&str, &str)> {
                     | "song"
                     | "cover"
                     | "score"
+                    | "stems"
             ) =>
         {
             (id, action)

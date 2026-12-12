@@ -233,13 +233,22 @@ impl App {
             let options = normalized["options"].clone();
             let id = new_id();
             fs::create_dir_all(self.root.join(&id))?;
+            // The request may name the song outright; without one, the title comes
+            // from the lyrics' first line or the caption, as it always has.
+            let mut record = library::song(&options, &input);
+            if let Some(title) = input.get("title").and_then(Value::as_str) {
+                let title = title.trim();
+                if !title.is_empty() {
+                    record["title"] = json!(title);
+                }
+            }
             jobs.push(Job {
                 id,
                 status: "queued".into(),
                 saved_status: "queued".into(),
                 enqueued: true,
                 loaded: true,
-                song: library::song(&options, &input),
+                song: record,
                 options,
                 input: input.clone(),
                 parameter_contract: json!({
