@@ -1450,36 +1450,71 @@ applyStatic();
 showAudio(...audioView);
 drawTimeline();
 
+// Boot runs once the service answers as live — but the daemon answers before the engine
+// publishes its capabilities, so a page opened while the service was starting could take
+// the offline branch and never come back: an empty library behind a ready-looking chip.
+// Entering live is idempotent and recoverable: until it happens, the retry below re-runs
+// it whenever the service turns live.
+let liveEntered=false;
+async function enterLive(info) {
+  if(liveEntered) return;
+  liveEntered=true;
+  mode="live";
+  player.playbackGain=info.playback_gain ?? 1;
+  const generate=$("generate");
+  if(generate.dataset.liveI18n) {
+    generate.dataset.i18n=generate.dataset.liveI18n;
+    delete generate.dataset.liveI18n;
+  }
+  applyStatic();
+  showModelReadiness(info);
+  if(info.flash_precision) $("weight-bits").value=info.flash_precision==="BF16"?"16":info.flash_precision.split("-")[0];
+  setMetadata({});
+  await loadLibrary();
+  loadHistory();
+  if(["warming","profiling"].includes(info.readiness)) void waitForModel();
+  const session=new URLSearchParams(window.location.search).get("session");
+  if(session && /^[0-9a-f]{32}$/.test(session)) {
+    const version=await (await api(`/api/sessions/${session}`)).json();
+    openVersion(version);
+  }
+}
+// While the page is not live, keep asking: the service may still be starting, and its
+// first answer can predate the engine's capabilities.
+function retryLive() {
+  const timer=setInterval(async()=>{
+    let info;
+    try { info=await (await api("/api/info")).json(); } catch { return; }
+    if(info.mode!=="live") return;
+    clearInterval(timer);
+    try { await enterLive(info); }
+    catch(failure) { error(failure.message); liveEntered=false; retryLive(); }
+  },3000);
+}
 try {
   const info=await connectToModel();
   mode=info.mode;
-  player.playbackGain=info.playback_gain ?? 1;
   if(mode!=="live") { $("model-chip").dataset.state="offline"; $("model-state").textContent=t("model.offline"); }
   if(mode==="live") {
-    showModelReadiness(info);
-    if(info.flash_precision) $("weight-bits").value=info.flash_precision==="BF16"?"16":info.flash_precision.split("-")[0];
-    setMetadata({});
-    await loadLibrary();
-    loadHistory();
-    if(["warming","profiling"].includes(info.readiness)) void waitForModel();
-    const session=new URLSearchParams(window.location.search).get("session");
-    if(session && /^[0-9a-f]{32}$/.test(session)) {
-      const version=await (await api(`/api/sessions/${session}`)).json();
-      openVersion(version);
-    }
+    await enterLive(info);
   } else {
     // Retire the original local preview address without touching its sessions.
     if (window.location.hostname === "127.0.0.1" && window.location.port === "18765") {
       window.location.replace("http://127.0.0.1:18768/");
     }
     $("model-readiness").textContent=t("model.offline.note");
-    $("generate").dataset.i18n="model.offline.button";
-    $("generate").textContent=t("model.offline.button");
+    const generate=$("generate");
+    generate.dataset.liveI18n=generate.dataset.i18n;
+    generate.dataset.i18n="model.offline.button";
+    generate.textContent=t("model.offline.button");
     error(t("model.offline.note"));
+    retryLive();
   }
 } catch(e) {
+  liveEntered=false;
   $("model-readiness").textContent=t("model.none.note");
   error(e.message);
+  retryLive();
 }
 
 // Download format: FLAC unless the listener picked another one before.
